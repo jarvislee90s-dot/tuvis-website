@@ -346,7 +346,44 @@
   border-radius: 999px;
 }
 
-/* ---------- W-04 world ---------- */
+/* ---------- W-04 festival ---------- */
+
+.world-festival {
+  background:
+    radial-gradient(circle at 10% 0%, rgba(240, 138, 29, 0.14), transparent 44%),
+    var(--world-soft);
+}
+
+.world-festival-card { margin-top: 32px; }
+
+.world-festival-video {
+  display: block;
+  width: 100%;
+  height: auto;
+  aspect-ratio: 16 / 9;
+  object-fit: cover;
+  background: #10161a;
+}
+
+.world-festival-copy { padding: 20px 22px 24px; }
+
+/* Scoped under .world-setting-card so these win over the shared card rules below. */
+.world-setting-card .world-festival-copy p {
+  padding: 0;
+  color: var(--ink-dim);
+  line-height: 1.85;
+  font-size: 0.95rem;
+}
+
+.world-setting-card .world-festival-copy p + p { margin-top: 14px; }
+
+.world-setting-card .world-festival-copy p:first-child {
+  color: var(--ink);
+  font-size: 1.02rem;
+  font-weight: 700;
+}
+
+/* ---------- W-05 world ---------- */
 
 .world-setting { background: var(--world-soft); }
 
@@ -376,7 +413,7 @@
 .world-setting-card h3 { padding: 16px 18px 0; font-size: 1.08rem; font-weight: 760; }
 .world-setting-card p { padding: 8px 18px 20px; color: var(--ink-dim); line-height: 1.75; font-size: 0.92rem; }
 
-/* ---------- W-05 stories ---------- */
+/* ---------- W-06 stories ---------- */
 
 .world-stories {
   background:
@@ -431,7 +468,7 @@
   letter-spacing: 0.04em;
 }
 
-/* ---------- W-06 workshop ---------- */
+/* ---------- W-07 workshop ---------- */
 
 .world-workshop { background: var(--world-soft); }
 

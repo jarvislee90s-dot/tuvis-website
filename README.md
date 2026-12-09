@@ -8,7 +8,8 @@
 
 ## 兔维斯世界专区
 
-- 专题页：`/zh/world`、`/en/world`。W-01～W-06 六段图文：主视觉、角色、四装备图鉴、回路城设定、三篇故事档案、工坊入口。
+- 专题页：`/zh/world`、`/en/world`。W-01～W-07 七段图文：主视觉、角色、四装备图鉴、城市庆典短片、回路城设定、三篇故事档案、工坊入口。
+- 城市庆典短片：`public/video/circuitown-festival.mp4`（960×540 H.264，首帧封面 `circuitown-festival-poster.jpg`）。`preload="none"` + `poster`，不自动播放，点击后才请求视频字节。
 - 工坊：`/zh/world/workshop`、`/en/world/workshop`。固定斜俯视房间，点击地面移动、点击物件走近后互动；完成 Bug Buster 三模块收集、能源匣维修、拖拽/点击组装、装备架陈列，进度保存在浏览器 localStorage。
 - 素材与坐标唯一来源：`tuvis-world/05_handoff/v1/`（manifest / scene / content）。`node scripts/import-world-pack.mjs` 校验 SHA-256 后复制到 `public/world/v1/`，运行时不依赖生图、模型 API 或额外服务。
 - 世界正文按中文交付；`/en` 路径保留英文导航与界面，并标注内容语言。界面文案由 `src/i18n/` 提供，中英键集保持 parity。

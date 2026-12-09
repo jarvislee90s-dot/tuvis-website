@@ -281,7 +281,7 @@ export const DOM_PROBE = `(() => {
     rackDisplay: q(".world-rack-display").length,
     heroCityLoaded: imageLoaded("img.world-hero-city"),
     heroCharacterLoaded: imageLoaded("img.world-hero-character"),
-    sections: ["character", "equipment", "world", "stories", "workshop"].filter(
+    sections: ["character", "equipment", "festival", "world", "stories", "workshop"].filter(
       (id) => document.getElementById(id),
     ).concat(q(".world-hero").length === 1 ? ["hero"] : []),
     equipmentCards: q(".world-equipment-card").length,
@@ -302,6 +302,16 @@ export const DOM_PROBE = `(() => {
     workshopDesc: q(".world-workshop-grid .world-section-intro")[0]?.textContent.trim() ?? null,
     contentOverlay: q('[role="dialog"]').length,
     textHasWorldTitle: text.includes("兔维斯世界"),
+    festivalVideo: (() => {
+      const video = document.querySelector("video.world-festival-video");
+      return video
+        ? {
+            poster: video.getAttribute("poster") ?? "",
+            preload: video.getAttribute("preload") ?? "",
+            autoplay: video.hasAttribute("autoplay"),
+          }
+        : null;
+    })(),
   };
 })()`;
 
@@ -315,7 +325,15 @@ export function checksForRoute(route, probe, failures, externalRequests = []) {
   if (route.kind === "landing") {
     expect("hero city image loaded", probe.heroCityLoaded, probe.heroCityLoaded);
     expect("hero character image loaded", probe.heroCharacterLoaded, probe.heroCharacterLoaded);
-    expect("six landing sections", probe.sections.length === 6, probe.sections);
+    expect("seven landing sections", probe.sections.length === 7, probe.sections);
+    expect(
+      "festival video is click-to-play",
+      probe.festivalVideo !== null &&
+        probe.festivalVideo.poster !== "" &&
+        probe.festivalVideo.preload === "none" &&
+        probe.festivalVideo.autoplay === false,
+      probe.festivalVideo,
+    );
     expect("four equipment cards", probe.equipmentCards === 4, probe.equipmentCards);
     expect("three story cards", probe.storyCards === 3, probe.storyCards);
     expect("two workshop links", probe.workshopLinks.length === 2, probe.workshopLinks);
@@ -323,7 +341,7 @@ export function checksForRoute(route, probe, failures, externalRequests = []) {
     if (route.lang === "en") {
       expect(
         "English section labels",
-        ["W-02 · Meet Tuvis", "W-03 · Equipment Gallery", "W-04 · The World", "W-05 · Story Archive", "W-06 · Workshop Experience"].every(
+        ["W-02 · Meet Tuvis", "W-03 · Equipment Gallery", "W-04 · City Celebration", "W-05 · The World", "W-06 · Story Archive", "W-07 · Workshop Experience"].every(
           (label) => probe.kickers.includes(label),
         ),
         probe.kickers,
@@ -337,7 +355,7 @@ export function checksForRoute(route, probe, failures, externalRequests = []) {
       expect("English hero tag", probe.heroTag === "Circuitown · Invention Workshop", probe.heroTag);
       expect(
         "English section headings",
-        ["Tuvis", "Tuvis's Four Tools", "Circuitown and the Invention Workshop", "Stories from the Workshop"].every(
+        ["Tuvis", "Tuvis's Four Tools", "The Lamps-On Festival of Circuitown", "Circuitown and the Invention Workshop", "Stories from the Workshop"].every(
           (label) => probe.headings.includes(label),
         ),
         probe.headings,
@@ -346,6 +364,7 @@ export function checksForRoute(route, probe, failures, externalRequests = []) {
       expect("English workshop description", probe.workshopDesc?.startsWith("Click the floor"), probe.workshopDesc);
     } else {
       expect("Chinese section labels", probe.kickers.includes("W-02 · 认识兔维斯"), probe.kickers);
+      expect("Chinese festival label", probe.kickers.includes("W-04 · 城市庆典"), probe.kickers);
       expect("Chinese view-intro buttons", probe.viewIntroButtons.every((label) => label === "故事预告"), probe.viewIntroButtons);
     }
   } else {

@@ -18,6 +18,15 @@ type CropImageProps = {
   className?: string;
 };
 
+/** The festival story lives with the component: the content pack is SHA-checked and
+ *  cannot be edited, and world body copy is Chinese-only by design (see contentLanguageNote). */
+const FESTIVAL_STORY = [
+  "回路城每年只办一次「点灯节」，庆祝这座城市第一次亮起来的那一天。",
+  "很久以前，回路城还是一片停摆的旧城——齿轮锈住、喷泉干涸，所有的灯都灭着。一位叫「铆钉」的老匠人没有图纸，也没有帮手，他拆开自己的怀表，把最后一枚发条装进城心那盏熄灭的灯里。那一夜，整座城亮了三秒，然后又暗了下去。可就是这三秒，让所有居民相信：它是能亮的。",
+  "后来大家伙一起把它修好了。从此每年这一天，全城会先熄灯一分钟，再一起点亮——烟花从塔尖升起，彩烟飞行队掠过瀑布，浮空艇载着各家各户绕城一周。人们说，这些热闹都是替那位老匠人，再看他没能看完的那场烟火。",
+  "这一天，谁都可以放下手里的工具。市民们挤上天台和广场，笑着闹着，其乐融融。",
+];
+
 /** Show an exact sourceRect from an atlas without re-cutting the file. */
 function CropImage({ src, naturalWidth, naturalHeight, rect, alt, className }: CropImageProps) {
   const [x, y, width, height] = rect;
@@ -173,10 +182,36 @@ export function WorldLanding({ bundle }: WorldLandingProps) {
         </div>
       </section>
 
-      {/* W-04 世界设定 */}
+      {/* W-04 城市庆典 */}
+      <section id="festival" className="world-section world-festival" aria-labelledby="festival-title">
+        <div className="world-shell">
+          <p className="world-kicker">W-04 · {t("world.festivalSection")}</p>
+          <h2 id="festival-title" className="world-h2">{t("world.festivalHeading")}</h2>
+          <article className="world-setting-card world-festival-card">
+            {/* 封面帧即首帧；不自动播放，点了才加载，省流量 */}
+            <video
+              className="world-festival-video"
+              src="/video/circuitown-festival.mp4"
+              poster="/video/circuitown-festival-poster.jpg"
+              controls
+              preload="none"
+              playsInline
+              width={960}
+              height={540}
+            />
+            <div className="world-festival-copy">
+              {FESTIVAL_STORY.map((paragraph) => (
+                <p key={paragraph}>{paragraph}</p>
+              ))}
+            </div>
+          </article>
+        </div>
+      </section>
+
+      {/* W-05 世界设定 */}
       <section id="world" className="world-section world-setting" aria-labelledby="world-setting-title">
         <div className="world-shell">
-          <p className="world-kicker">W-04 · {t("world.worldSection")}</p>
+          <p className="world-kicker">W-05 · {t("world.worldSection")}</p>
           <h2 id="world-setting-title" className="world-h2">{t("world.worldHeading")}</h2>
           <div className="world-setting-grid">
             {content.world.filter((entry) => entry.id !== "home").map((entry) => (
@@ -196,10 +231,10 @@ export function WorldLanding({ bundle }: WorldLandingProps) {
         </div>
       </section>
 
-      {/* W-05 故事档案 */}
+      {/* W-06 故事档案 */}
       <section id="stories" className="world-section world-stories" aria-labelledby="stories-title">
         <div className="world-shell">
-          <p className="world-kicker">W-05 · {t("world.storiesSection")}</p>
+          <p className="world-kicker">W-06 · {t("world.storiesSection")}</p>
           <h2 id="stories-title" className="world-h2">{t("world.storiesHeading")}</h2>
           <div className="world-story-grid">
             {content.stories.map((story) => (
@@ -229,7 +264,7 @@ export function WorldLanding({ bundle }: WorldLandingProps) {
         </div>
       </section>
 
-      {/* W-06 工坊体验 */}
+      {/* W-07 工坊体验 */}
       <section id="workshop" className="world-section world-workshop" aria-labelledby="workshop-title">
         <div className="world-shell world-workshop-grid">
           <div className="world-workshop-preview">
@@ -243,7 +278,7 @@ export function WorldLanding({ bundle }: WorldLandingProps) {
             <span className="world-workshop-badge">{t("world.badgeIsometric")}</span>
           </div>
           <div>
-            <p className="world-kicker">W-06 · {t("world.workshopSection")}</p>
+            <p className="world-kicker">W-07 · {t("world.workshopSection")}</p>
             <h2 id="workshop-title" className="world-h2">{content.quest.title}</h2>
             <p className="world-section-intro">{t("world.workshopDesc")}</p>
             <ol className="world-quest-steps">

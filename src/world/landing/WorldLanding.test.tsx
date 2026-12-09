@@ -18,7 +18,7 @@ describe("WorldLanding", () => {
     renderLanding();
   });
 
-  it("renders W-01 through W-06 with real content", () => {
+  it("renders W-01 through W-07 with real content", () => {
     expect(screen.getByRole("heading", { level: 1, name: /Tuvis World｜\s*兔维斯世界/ })).toBeInTheDocument();
     for (const name of ["差异探测雷达", "Bug 清除脉冲炮", "代码编织终端", "代码融合棱镜"]) {
       expect(screen.getAllByText(name).length).toBeGreaterThan(0);
@@ -27,9 +27,21 @@ describe("WorldLanding", () => {
       expect(screen.getAllByText(title).length).toBeGreaterThan(0);
     }
     expect(screen.getByRole("heading", { name: "兔维斯的四件装备" })).toBeInTheDocument();
+    expect(screen.getByRole("heading", { name: "回路城的点灯节" })).toBeInTheDocument();
     expect(screen.getByRole("heading", { name: "回路城与发明工坊" })).toBeInTheDocument();
     expect(screen.getByRole("heading", { name: "让 Bug Buster 重新上线" })).toBeInTheDocument();
-    expect(document.querySelectorAll("section")).toHaveLength(6);
+    expect(document.querySelectorAll("section")).toHaveLength(7);
+  });
+
+  it("keeps the festival video click-to-play and shows the story copy", () => {
+    const video = document.querySelector(".world-festival-video");
+    expect(video).toBeInstanceOf(HTMLVideoElement);
+    expect(video).toHaveAttribute("poster", "/video/circuitown-festival-poster.jpg");
+    expect(video).toHaveAttribute("preload", "none");
+    expect(video).not.toHaveAttribute("autoplay");
+    // 视频封面帧之后就是正文：首段与结尾都必须在页面上
+    expect(screen.getByText(/回路城每年只办一次「点灯节」/)).toBeInTheDocument();
+    expect(screen.getByText(/市民们挤上天台和广场/)).toBeInTheDocument();
   });
 
   it("points both workshop entries at the same route", () => {
