@@ -1,5 +1,6 @@
 {
   "schemaVersion": 1,
+  "sourceCommit": "c5af578837962aab37a8a56aff8aab724b693922",
   "generated": [
     {
       "asset": "room",
@@ -53,65 +54,65 @@
   "reused": [
     {
       "asset": "hero",
-      "source": "assets/landing/hero.png"
+      "source": "tuvis-world/01_images/tuvis_hero_3d.png"
     },
     {
       "asset": "city",
-      "source": "assets/landing/city.png"
+      "source": "tuvis-world/01_images/circuitown_scene_concept.png"
     },
     {
       "asset": "workshop",
-      "source": "assets/landing/workshop-overview.png"
+      "source": "tuvis-world/01_images/tuvis_workshop_concept.png"
     },
     {
       "asset": "residents",
-      "source": "assets/landing/residents.png"
+      "source": "tuvis-world/02_references/resident_lineup_exploration.png"
     },
     {
       "asset": "family",
-      "source": "assets/equipment/family.png"
+      "source": "tuvis-world/02_references/equipment_family_concept.png"
     },
     {
       "asset": "storyPerfect",
-      "source": "assets/landing/story-perfect-day.png"
+      "source": "tuvis-world/01_images/story_cover_perfect_day.png"
     },
     {
       "asset": "storyMissing",
-      "source": "assets/landing/story-missing-parts.png"
+      "source": "tuvis-world/01_images/story_cover_missing_parts.png"
     },
     {
       "asset": "storyWeapon",
-      "source": "assets/landing/story-best-weapon.png",
+      "source": "tuvis-world/04_web_assets/characters/tuvis-display-v1.png",
       "prompt": "tuvis-world/05_handoff/v1/prompts/reused-story-weapon.txt"
     },
     {
       "asset": "gunBody",
-      "source": "assets/equipment/bug-buster-body.png",
+      "source": "tuvis-world/04_web_assets/equipment/bug-buster-body-v1.png",
       "prompt": "tuvis-world/05_handoff/v1/prompts/reused-gun-body.txt"
     },
     {
       "asset": "gunEmitter",
-      "source": "assets/equipment/bug-buster-emitter.png",
+      "source": "tuvis-world/04_web_assets/equipment/bug-buster-emitter-v1.png",
       "prompt": "tuvis-world/05_handoff/v1/prompts/reused-gun-emitter.txt"
     },
     {
       "asset": "gunSight",
-      "source": "assets/equipment/bug-buster-sight.png",
+      "source": "tuvis-world/04_web_assets/equipment/bug-buster-sight-v1.png",
       "prompt": "tuvis-world/05_handoff/v1/prompts/reused-gun-sight.txt"
     },
     {
       "asset": "gunCell",
-      "source": "assets/equipment/bug-buster-cell.png",
+      "source": "tuvis-world/04_web_assets/equipment/bug-buster-cell-v1.png",
       "prompt": "tuvis-world/05_handoff/v1/prompts/reused-gun-cell.txt"
     },
     {
       "asset": "gunComplete",
-      "source": "assets/equipment/bug-buster-complete.png",
+      "source": "tuvis-world/04_web_assets/equipment/bug-buster-complete-v1.png",
       "prompt": "tuvis-world/05_handoff/v1/prompts/reused-gun-complete.txt"
     }
   ],
   "notes": [
-    "source and prompt are project-root-relative provenance paths. Source originals are not runtime prerequisites; the manifest assets are the delivered copies.",
+    "source and prompt are project-root-relative provenance paths. source paths refer to the pre-merge originals, archived at sourceCommit; they are not runtime prerequisites and are not present in the current tree. The delivered copies are the manifest assets (WebP).",
     "All executable/runtime references resolve from packaged manifest and scene. Original user-supplied art did not contain all original prompts; no prompts are invented."
   ]
 }

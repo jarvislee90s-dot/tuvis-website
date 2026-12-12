@@ -2,7 +2,7 @@
   "algorithm": "sha256",
   "files": {
     "README.md": "42b68045abd16a88edfbefa1da8781786afce6193968146f19f741c6c59dd120",
-    "asset-provenance.json": "6711475a3a493f9340553a46bc69eb322570f7af5e09a9d5d0bf787418af3bfb",
+    "asset-provenance.json": "52b3ddd36cb2d0fb17296a2e13bba9d8e9c99f4776c0af450288889704463773",
     "assets/characters/2.5d/README.md": "9f0071b14a54eca47aae30204cc1b5af10c81e817830cbb2a77868229faf70d1",
     "assets/characters/2.5d/tuvis2d-celebrate-se.webp": "253467a8379dd412e474507d565debd7870780b89cd27df4e1b3f30c59daca67",
     "assets/characters/2.5d/tuvis2d-fire-se.webp": "b8d0e7c258ea9782ee94692790a5efca3af007d7a3f12ffa7db22004c3455e3b",
@@ -56,7 +56,7 @@
     "references/concept-board.png": "62f853046498451b1e5267a42b265cec057462f31665f35734fbcced84b7ea4b",
     "references/workshop-isometric-direction.png": "f1d9a7ed59a0ebc620f6666a2bd348560aa9f459a7908c420a21e358aabb514d",
     "scene.json": "0c750954b6424e988ec718d4be57821f1cd89a6c02162f46a87f4018c5baaf66",
-    "tools/audit-handoff.mjs": "b96615ae7bb843b1b8c3858d36ee78633f154a89b3dd7e59c462aacf275a1ce3",
+    "tools/audit-handoff.mjs": "10a6b230ab23a0c760ecc0c6f72c40dad9d756692c791a27cb5c0c1d09d9195f",
     "tools/verify-pack.mjs": "921f9840bf4649ec35bd9e84a0747ff970038bd7dcad7f19240b262c34e582aa"
   }
 }
