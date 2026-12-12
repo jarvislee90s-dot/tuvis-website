@@ -147,6 +147,15 @@ describe("verifyBuiltWorld", () => {
     ).rejects.toThrow(/beside the bundle/i);
   });
 
+  it("fails on a v1.backup directory beside the bundle", async () => {
+    const { root } = await makeBundle();
+    await mkdir(join(root, "dist/world/v1.backup"), { recursive: true });
+    await writeFile(join(root, "dist/world/v1.backup/x.png"), "x");
+    await expect(
+      verifyBuiltWorld({ builtDir: join(root, "dist/world/v1"), handoffDir: HANDOFF }),
+    ).rejects.toThrow(/beside the bundle/i);
+  });
+
   it("fails on a staging directory beside the bundle", async () => {
     const { root } = await makeBundle();
     await mkdir(join(root, "dist/world/.v1.stage-test"), { recursive: true });

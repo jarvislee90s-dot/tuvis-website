@@ -207,7 +207,11 @@ export async function verifyBuiltWorld({
     siblings = [];
   }
   const siblingResidue = siblings.filter(
-    (name) => name.startsWith(".v1.stage-") || name.startsWith("v1.old-") || name.startsWith(".v1.old-"),
+    (name) =>
+      name === "v1.backup" ||
+      name.startsWith(".v1.stage-") ||
+      name.startsWith("v1.old-") ||
+      name.startsWith(".v1.old-"),
   );
   if (siblingResidue.length > 0) {
     fail(
