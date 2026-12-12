@@ -5,12 +5,29 @@
  * The production entry point takes no target argument: the source is always
  * tuvis-world/05_handoff/v1 and the destination is always public/world/v1,
  * both resolved from this script's checkout. Every asset is path-checked and
- * SHA-256-verified before anything is written, and a non-empty destination is
- * only replaced when this checkout has recorded that it owns it.
+ * SHA-256-verified before anything is written.
  *
- * All staging, backups, the ownership record and the in-progress transaction
- * record live in .world-pack-work/ (outside public/), so an interrupted run can
- * never leave files that Vite would copy into dist.
+ * Transaction shape (all scratch state lives in .world-pack-work/, outside
+ * public/, so an interrupted run can never leak files into dist):
+ *
+ *   1. claim   — inspect the target once under the lock; classify as
+ *                absent / empty / owned, recording the directory identity.
+ *   2. stage   — copy every file into .world-pack-work/stage-<id>; take its
+ *                identity and per-file digests.
+ *   3. recheck — inspect the target AGAIN right before touching it; it must
+ *                still match the claim. A file that appeared while staging is
+ *                therefore never deleted.
+ *   4. record  — write the transaction (staged identity + digests + previous
+ *                state) BEFORE any rename. Recovery never depends on what
+ *                happens after this point.
+ *   5. swap    — only an owned target is renamed to backup; an empty target is
+ *                removed with non-recursive rmdir; an absent target has nothing
+ *                to remove. Never rm -rf a directory we did not claim.
+ *   6. commit  — write ownership for the new instance atomically; only then
+ *                delete the backup and clear the transaction.
+ *
+ * Recovery decides from on-disk identities, never from a phase flag, so it is
+ * correct even if the process dies between any two syscalls.
  */
 import {
   copyFile,
@@ -21,6 +38,7 @@ import {
   readdir,
   realpath,
   rename,
+  rmdir,
   rm,
   stat,
   unlink,
@@ -31,30 +49,31 @@ import { basename, dirname, isAbsolute, join, relative, resolve, sep } from "nod
 import { fileURLToPath } from "node:url";
 
 /** Real filesystem, swappable only by tests. */
-const fsImpl = { copyFile, lstat, mkdir, open, readFile, readdir, realpath, rename, rm, stat, unlink, writeFile };
+const fsImpl = { copyFile, lstat, mkdir, open, readFile, readdir, realpath, rename, rmdir, rm, stat, unlink, writeFile };
 
 const SOURCE_REL = "tuvis-world/05_handoff/v1";
 const TARGET_REL = "public/world/v1";
-/** Bookkeeping lives outside public/ so it can never be copied into a build. */
 const WORK_DIR_REL = ".world-pack-work";
 const OWNERSHIP_VERSION = 2;
-const TRANSACTION_VERSION = 2;
+const TRANSACTION_VERSION = 3;
 
 function fail(message) {
   throw new Error(`import-world-pack: ${message}`);
 }
 
 /**
- * Test-only fault injection. Tests spawn the real CLI with
- * TUVIS_IMPORT_BREAKPOINT=<name> to die between fs operations and leave the
- * exact on-disk state a real kill would. Absent in normal runs.
+ * Test-only fault injection: spawn the real CLI with TUVIS_IMPORT_BREAKPOINT to
+ * die at a named point with the exact on-disk state a real kill would leave.
+ * Production never sets it.
  */
-const FSCK = process.env.TUVIS_IMPORT_BREAKPOINT ?? "";
-async function breakpoint(step) {
-  if (FSCK === step) {
-    // Simulate an abrupt exit: no cleanup, lock and transaction stay behind.
-    process.exit(137);
-  }
+const BREAKPOINTS = new Set(
+  (process.env.TUVIS_IMPORT_BREAKPOINT ?? "").split(",").map((s) => s.trim()).filter(Boolean),
+);
+function maybeDie(step) {
+  if (BREAKPOINTS.has(step)) process.exit(137);
+}
+function maybeFail(step, message) {
+  if (BREAKPOINTS.has(`fail:${step}`)) throw new Error(message ?? `injected failure: ${step}`);
 }
 
 function assertSafeRelativePath(value, label) {
@@ -103,37 +122,33 @@ export function checkoutRootFromScript(scriptUrl = import.meta.url) {
   return resolve(dirname(fileURLToPath(scriptUrl)), "..");
 }
 
-async function lstatOrNull(path) {
+async function lstatOrNull(fs, path) {
   try {
-    return await lstat(path);
+    return await fs.lstat(path);
   } catch (error) {
     if (error.code === "ENOENT") return null;
     fail(`cannot inspect ${path}: ${error.code ?? error.message}`);
   }
 }
 
-/**
- * Stable identity for a directory instance: the (dev, ino) pair survives a
- * rename on the same filesystem, so it distinguishes "the directory this tool
- * installed" from "a different directory that later appeared at the same path".
- */
+/** (dev, ino) identifies a directory instance across a same-filesystem rename. */
 function identityOf(info) {
   if (!info) return null;
   return { dev: info.dev, ino: info.ino };
 }
 
 function sameIdentity(a, b) {
-  return Boolean(a && b && Number.isFinite(a.dev) && Number.isFinite(a.ino) && a.dev === b.dev && a.ino === b.ino);
+  return Boolean(
+    a && b && Number.isFinite(a.dev) && Number.isFinite(a.ino) && a.dev === b.dev && a.ino === b.ino,
+  );
 }
 
 /**
- * Refuse to touch a destination reached through a symlink, a non-directory, or
- * a path that escapes the checkout. Walks every existing component from the
- * checkout root down to the destination, including the final segment: the
- * target itself must be a directory if it exists. Anything other than ENOENT
- * from lstat is an error, never treated as "missing".
+ * Reject a destination reached through a symlink or a non-directory, and any
+ * path escaping the checkout. Every existing component is inspected, including
+ * the final one.
  */
-async function assertRealTargetChain(root, targetAbs) {
+async function assertTargetPath(root, targetAbs, fs) {
   const rel = relative(root, targetAbs);
   if (rel === "" || rel.startsWith("..") || isAbsolute(rel)) {
     fail(`target must stay inside the checkout: ${targetAbs}`);
@@ -141,24 +156,18 @@ async function assertRealTargetChain(root, targetAbs) {
   let current = root;
   for (const segment of rel.split(sep)) {
     current = join(current, segment);
-    const info = await lstatOrNull(current);
-    if (!info) break; // missing tail is fine; it will be created
+    const info = await lstatOrNull(fs, current);
+    if (!info) break;
     if (info.isSymbolicLink()) fail(`refusing to write through a symlink: ${current}`);
     if (!info.isDirectory()) fail(`refusing to write through a non-directory: ${current}`);
   }
-  // Re-check the target itself so a regular file at public/world/v1 is rejected
-  // rather than replaced.
-  const targetInfo = await lstatOrNull(targetAbs);
+  const targetInfo = await lstatOrNull(fs, targetAbs);
   if (targetInfo && !targetInfo.isDirectory()) {
     fail(`refusing to replace a non-directory target: ${targetAbs}`);
   }
-  return identityOf(targetInfo);
 }
 
-/**
- * Whether a directory is empty. Only a successful readdir with no entries
- * counts as empty; any failure is surfaced instead of assuming 0.
- */
+/** True only when readdir succeeds and returns nothing. Failures are surfaced. */
 async function isEmptyDir(fs, dir) {
   let entries;
   try {
@@ -169,23 +178,81 @@ async function isEmptyDir(fs, dir) {
   return entries.length === 0;
 }
 
+/**
+ * Classify the target. `state` is:
+ *   absent — nothing at the path;
+ *   empty  — a directory with no entries (identity recorded);
+ *   owned  — a non-empty directory whose instance matches the ownership record.
+ * Anything else is refused. Nothing is deleted here.
+ */
+async function classifyTarget(root, targetAbs, fs) {
+  const info = await lstatOrNull(fs, targetAbs);
+  if (!info) return { state: "absent", identity: null };
+  if (!info.isDirectory()) fail(`refusing to replace a non-directory target: ${targetAbs}`);
+  const identity = identityOf(info);
+  if (await isEmptyDir(fs, targetAbs)) return { state: "empty", identity };
+
+  const record = await readOwnership(root);
+  if (record && sameIdentity(record.identity, identity)) return { state: "owned", identity };
+
+  const reason = record
+    ? "its ownership record belongs to a different directory (the target was replaced)"
+    : "this checkout has no ownership record for it";
+  fail(
+    `refusing to replace a non-empty destination: ${reason}: ${relative(root, targetAbs)}\n` +
+      `  if you are sure it is a stale generated copy, move it OUTSIDE public/ ` +
+      `(e.g. mv ${TARGET_REL} ../world-v1.backup) and re-run. Do not leave it under public/.`,
+  );
+}
+
+/**
+ * The state captured at claim time must still hold right before the swap.
+ * Anything that appeared, emptied or changed in between aborts — a check taken
+ * earlier cannot authorise deleting content written later.
+ */
+function assertClaimStillHolds(claim, live) {
+  if (claim.state === "absent") {
+    if (live.state !== "absent") {
+      fail(
+        `the destination appeared while the pack was being staged (${TARGET_REL});` +
+          ` refusing to replace it. Re-run after confirming nothing else wrote there.`,
+      );
+    }
+    return;
+  }
+  if (claim.state === "empty") {
+    if (live.state !== "empty" || !sameIdentity(claim.identity, live.identity)) {
+      fail(
+        `the destination changed while the pack was being staged (${TARGET_REL});` +
+          ` refusing to replace it. Re-run after confirming nothing else wrote there.`,
+      );
+    }
+    return;
+  }
+  if (live.state === "absent") {
+    fail(
+      `the owned destination disappeared while the pack was being staged (${TARGET_REL});` +
+        ` refusing to continue. Re-run to regenerate.`,
+    );
+  }
+  if (!sameIdentity(claim.identity, live.identity)) {
+    fail(
+      `the destination was replaced while the pack was being staged (${TARGET_REL});` +
+        ` refusing to replace it. Re-run after confirming nothing else wrote there.`,
+    );
+  }
+}
+
 function ownershipPath(root) {
   return join(root, WORK_DIR_REL, "ownership.json");
 }
-
 function transactionPath(root) {
   return join(root, WORK_DIR_REL, "transaction.json");
 }
-
 function lockPath(root) {
   return join(root, WORK_DIR_REL, "lock");
 }
 
-/**
- * Read the ownership record. Returns null when absent or malformed; a record is
- * only trusted when its version, target and source all match this checkout.
- * Version 2 binds ownership to a directory instance (dev/ino), not just a path.
- */
 async function readOwnership(root) {
   let record;
   try {
@@ -202,19 +269,22 @@ async function readOwnership(root) {
   return record;
 }
 
-/**
- * Record that this checkout owns the directory instance now at the target. Called
- * after every successful swap, not just the first, so the identity always tracks
- * the directory that is actually installed.
- */
-async function writeOwnership(root, identity) {
-  if (!identity) fail("cannot record ownership without a directory identity");
-  await mkdir(join(root, WORK_DIR_REL), { recursive: true });
-  const record = { version: OWNERSHIP_VERSION, target: TARGET_REL, source: SOURCE_REL, identity };
-  const path = ownershipPath(root);
-  const tmp = `${path}.tmp-${process.pid}`;
+async function writeJsonAtomic(path, record) {
+  const tmp = `${path}.tmp-${process.pid}-${Date.now()}`;
   await writeFile(tmp, `${JSON.stringify(record, null, 2)}\n`);
   await rename(tmp, path);
+}
+
+async function writeOwnership(root, identity) {
+  if (!identity) fail("cannot record ownership without a directory identity");
+  maybeFail("ownership", "injected ownership write failure");
+  await mkdir(join(root, WORK_DIR_REL), { recursive: true });
+  await writeJsonAtomic(ownershipPath(root), {
+    version: OWNERSHIP_VERSION,
+    target: TARGET_REL,
+    source: SOURCE_REL,
+    identity,
+  });
 }
 
 async function readTransaction(root) {
@@ -224,19 +294,19 @@ async function readTransaction(root) {
   } catch {
     return null;
   }
-  if (!record || typeof record !== "object" || record.version !== TRANSACTION_VERSION) return null;
+  if (!record || typeof record !== "object") return null;
+  if (record.version !== TRANSACTION_VERSION) return null;
   if (record.target !== TARGET_REL || record.source !== SOURCE_REL) return null;
-  if (typeof record.staging !== "string" || typeof record.backup !== "string") return null;
-  if (!["staging", "swapped"].includes(record.phase)) return null;
+  for (const key of ["staging", "backup"]) {
+    if (typeof record[key] !== "string" || !record[key].startsWith(`${WORK_DIR_REL}/`)) return null;
+    if (record[key].split("/").includes("..")) return null;
+  }
   return record;
 }
 
 async function writeTransaction(root, record) {
   await mkdir(join(root, WORK_DIR_REL), { recursive: true });
-  const path = transactionPath(root);
-  const tmp = `${path}.tmp-${process.pid}`;
-  await writeFile(tmp, `${JSON.stringify(record, null, 2)}\n`);
-  await rename(tmp, path);
+  await writeJsonAtomic(transactionPath(root), record);
 }
 
 async function clearTransaction(root) {
@@ -258,78 +328,46 @@ async function acquireLock(root) {
     if (error.code === "EEXIST") {
       fail(
         `another import is already running for this checkout (lock: ${relative(root, path)}).\n` +
-          `  if no import is actually running, remove that lock file and re-run.`,
+          `  after confirming no import is running (no matching node process), remove only that lock file and re-run.`,
       );
     }
     throw error;
   }
 }
 
-/**
- * Enforce the ownership rule for a non-empty destination. A first-time
- * generation into a missing/empty target needs no record; anything else must
- * already be recorded as ours, otherwise we refuse rather than delete data we
- * did not create (e.g. a pre-this-PR public/world/v1 or a mistyped path).
- */
-/**
- * Enforce the ownership rule for a non-empty destination. A first-time
- * generation into a missing/empty target needs no record; a non-empty target is
- * only replaceable when this checkout owns *this exact directory instance*.
- * A stale record for a different directory that later appeared at the same path
- * does not count as ownership (P1: a swapped-in lookalike directory must not be
- * deleted on the strength of the old path-based record).
- */
-async function assertTargetClaimable(root, targetAbs, fs) {
-  const info = await lstatOrNull(targetAbs);
-  if (!info) return { firstWrite: true, identity: null };
-  if (!info.isDirectory()) fail(`refusing to replace a non-directory target: ${targetAbs}`);
-  if (await isEmptyDir(fs, targetAbs)) return { firstWrite: true, identity: identityOf(info) };
-
-  const record = await readOwnership(root);
-  if (record && sameIdentity(record.identity, identityOf(info))) {
-    return { firstWrite: false, identity: identityOf(info) };
-  }
-
-  const reason = record
-    ? "its ownership record belongs to a different directory (the target was replaced)"
-    : "this checkout has no ownership record for it";
-  fail(
-    `refusing to replace a non-empty destination: ${reason}: ${relative(root, targetAbs)}\n` +
-      `  move it aside (e.g. mv ${TARGET_REL} ${TARGET_REL}.backup) and re-run, ` +
-      `or delete it if you are sure it is a stale generated copy.`,
-  );
-}
-
-/** Staging/backup must sit on the same filesystem as the target to be renamed. */
+/** Staging/backup must share a filesystem with the target to use rename. */
 async function assertSameFilesystem(root, workDir, targetAbs) {
-  // The target's parent may not exist yet on a cold checkout; create it so the
-  // device comparison is meaningful, then keep it (public/world is legitimate).
   await mkdir(dirname(targetAbs), { recursive: true });
-  const targetParent = await stat(dirname(targetAbs));
-  const workStat = await stat(workDir);
-  if (targetParent.dev !== workStat.dev) {
+  const parent = await stat(dirname(targetAbs));
+  const work = await stat(workDir);
+  if (parent.dev !== work.dev) {
     fail(
       `staging area ${relative(root, workDir)} is on a different filesystem from ${relative(root, targetAbs)};\n` +
-        `  refusing to fall back to a copy-over-in-place swap. Keep both inside the checkout.`,
+        `  refusing to fall back to a copy-over-in-place swap.`,
     );
   }
 }
 
+/** Verify a directory still holds the expected files with the expected digests. */
+async function verifyStaged(dirAbs, files) {
+  if (!Array.isArray(files) || files.length === 0) fail("transaction is missing the staged file list");
+  for (const { path, sha256 } of files) {
+    let data;
+    try {
+      data = await readFile(join(dirAbs, path));
+    } catch {
+      fail(`staged file missing: ${path}`);
+    }
+    const digest = createHash("sha256").update(data).digest("hex");
+    if (digest !== sha256) fail(`staged file checksum mismatch: ${path}`);
+  }
+}
+
 /**
- * Recover from a transaction left behind by an interrupted run, before starting
- * a new one.
- *
- * State is decided from the actual directory identities on disk, not from the
- * recorded phase, because the process can die between any two fs calls:
- *   - target missing + a complete backup of this transaction  -> restore it;
- *   - target is still the original (recorded) instance        -> keep it, drop
- *     only this transaction's staging;
- *   - target is the instance this run installed (recorded)    -> the new pack is
- *     in place; write ownership for it and clean up this run's backup/staging.
- * Anything else (unknown identities) stops with the paths and keeps the
- * evidence — never deletes files it cannot attribute.
+ * Recover a transaction left by an interrupted run. Everything is decided from
+ * on-disk identities; the recorded `phase` is only used to explain errors.
  */
-async function recoverInterrupted(root) {
+async function recoverInterrupted(root, fs) {
   const record = await readTransaction(root);
   if (!record) return;
 
@@ -337,99 +375,98 @@ async function recoverInterrupted(root) {
   const backupAbs = join(root, record.backup);
   const targetAbs = join(root, TARGET_REL);
 
-  // Only paths this transaction named, inside our own work dir, are touched.
-  for (const [label, abs] of [["staging", stagingAbs], ["backup", backupAbs]]) {
-    if (!abs.startsWith(join(root, WORK_DIR_REL) + sep)) {
-      fail(`transaction ${label} path escapes the work directory: ${abs}`);
-    }
+  const targetInfo = await lstatOrNull(fs, targetAbs);
+  const targetIdentity = identityOf(targetInfo);
+  const stagingInfo = await lstatOrNull(fs, stagingAbs);
+  const backupInfo = await lstatOrNull(fs, backupAbs);
+  const previous = record.previous ?? { state: "absent", identity: null };
+
+  const targetIsStaged = targetIdentity && sameIdentity(record.stagedIdentity, targetIdentity);
+  const targetIsPrevious =
+    targetInfo && previous.state !== "absent" && sameIdentity(previous.identity, targetIdentity);
+
+  // A. The swap landed on the recorded staged instance: verify + commit it.
+  if (targetIsStaged) {
+    await verifyStaged(targetAbs, record.stagedFiles);
+    await writeOwnership(root, targetIdentity);
+    if (backupInfo) await rm(backupAbs, { recursive: true, force: true });
+    if (stagingInfo) await rm(stagingAbs, { recursive: true, force: true });
+    await clearTransaction(root);
+    return;
   }
 
-  const targetInfo = await lstatOrNull(targetAbs);
-  const targetIdentity = identityOf(targetInfo);
-  const backupInfo = await lstatOrNull(backupAbs);
-  const stagingInfo = await lstatOrNull(stagingAbs);
-
-  // 1. Target vanished: restore the old pack if this transaction kept one.
+  // B. The target is gone: restore the previous state if we can prove it.
   if (!targetInfo) {
-    if (backupInfo) {
+    if (backupInfo && previous.state === "owned") {
       await rename(backupAbs, targetAbs);
-      await rm(stagingAbs, { recursive: true, force: true });
+      if (stagingInfo) await rm(stagingAbs, { recursive: true, force: true });
       await clearTransaction(root);
       return;
     }
-    // Cold first generation with no old target: only drop our own staging.
-    if (stagingInfo) {
-      await rm(stagingAbs, { recursive: true, force: true });
+    if (previous.state === "absent") {
+      if (stagingInfo) await rm(stagingAbs, { recursive: true, force: true });
+      await clearTransaction(root);
+      return;
+    }
+    if (previous.state === "empty") {
+      if (stagingInfo) await rm(stagingAbs, { recursive: true, force: true });
+      await mkdir(targetAbs, { recursive: true });
       await clearTransaction(root);
       return;
     }
     fail(
-      `interrupted import left no target and nothing to recover (${TARGET_REL});\n` +
-        `  inspect ${relative(root, transactionPath(root))} and ${WORK_DIR_REL}/.`,
+      `interrupted import left no target and nothing attributable (${TARGET_REL});\n` +
+        `  inspect ${relative(root, transactionPath(root))} and ${WORK_DIR_REL}/. Evidence kept.`,
     );
   }
 
-  // 2. Target is the instance this run installed: the swap completed. Record
-  //    ownership for it (covers "swapped but ownership not yet written") and
-  //    clear this run's scratch files.
-  if (record.installed && sameIdentity(record.installed, targetIdentity)) {
-    await writeOwnership(root, targetIdentity);
-    await rm(backupAbs, { recursive: true, force: true });
-    await rm(stagingAbs, { recursive: true, force: true });
+  // C. The target is still the previous instance: keep it, drop our staging.
+  if (targetIsPrevious) {
+    if (stagingInfo) await rm(stagingAbs, { recursive: true, force: true });
     await clearTransaction(root);
     return;
   }
 
-  // 3. Target is still the original instance (swap not done): keep it.
-  if (record.previous === null || sameIdentity(record.previous, targetIdentity)) {
-    await rm(stagingAbs, { recursive: true, force: true });
-    await clearTransaction(root);
-    return;
-  }
-
+  // D. Anything else cannot be attributed.
   fail(
     `interrupted import left a target this checkout cannot attribute: ${relative(root, targetAbs)}\n` +
       `  transaction: ${relative(root, transactionPath(root))} (phase ${record.phase})\n` +
-      `  move ${TARGET_REL} aside after confirming it is safe, then re-run. Evidence is kept.`,
+      `  inspect ${WORK_DIR_REL}/, then move ${TARGET_REL} aside after confirming it is safe. Evidence kept.`,
   );
 }
 
 /**
- * Refuse to continue when legacy residue from an older importer sits in
- * public/world/ (older versions staged there). These are not ours to delete
- * silently, so list them and stop.
+ * Refuse to continue when leftovers from an older importer sit under public/.
+ * Includes the `v1.backup` name an earlier message suggested; never deleted
+ * automatically because it may be the only copy.
  */
 async function assertNoLegacyPublicResidue(root) {
   const worldDir = join(root, "public/world");
   let entries;
   try {
     entries = await readdir(worldDir);
-  } catch {
-    return;
+  } catch (error) {
+    if (error.code === "ENOENT") return;
+    fail(`cannot scan ${relative(root, worldDir)}: ${error.code ?? error.message}`);
   }
-  const residue = entries.filter(
-    (name) => name.startsWith(".v1.stage-") || name.startsWith("v1.old-") || name.startsWith(".v1.old-"),
-  );
+  const isResidue = (name) =>
+    name === "v1.backup" ||
+    name.startsWith(".v1.stage-") ||
+    name.startsWith("v1.old-") ||
+    name.startsWith(".v1.old-");
+  const residue = entries.filter(isResidue);
   if (residue.length > 0) {
     const paths = residue.map((name) => relative(root, join(worldDir, name))).join("\n  ");
     fail(
-      `legacy World staging/backup directories found in public/world:\n  ${paths}\n` +
-        `  these are not owned by this importer; move them out of public/ (so they never reach dist) and re-run.`,
+      `legacy World backup/staging found under public/:\n  ${paths}\n` +
+        `  move these OUTSIDE public/ (so the build can never include them) and re-run.`,
     );
   }
 }
 
 /**
- * Validate the whole pack and copy it into public/world/v1 using a staging
- * directory, then swap it in. `repoRoot` exists only so tests can point at a
- * temporary checkout; the destination is never caller-selectable.
- */
-/**
- * Validate the whole pack and copy it into public/world/v1 using a staging
- * directory, then swap it in. `repoRoot` exists only so tests can point at a
- * temporary checkout; the destination is never caller-selectable. `fs` exists
- * only so tests can inject a failing readdir/stat without relying on the host
- * filesystem's permission enforcement; production always uses node:fs/promises.
+ * Validate the pack and install it into public/world/v1.
+ * `repoRoot`/`fs` exist only for tests; the destination is never caller-selectable.
  */
 export async function copyWorldPack({ repoRoot = checkoutRootFromScript(), fs = fsImpl } = {}) {
   const root = resolve(repoRoot);
@@ -437,13 +474,13 @@ export async function copyWorldPack({ repoRoot = checkoutRootFromScript(), fs = 
   const target = join(root, TARGET_REL);
   const workDir = join(root, WORK_DIR_REL);
 
-  await assertRealTargetChain(root, target);
+  await assertTargetPath(root, target, fs);
   await assertNoLegacyPublicResidue(root);
 
   const release = await acquireLock(root);
   try {
-    await recoverInterrupted(root);
-    const claim = await assertTargetClaimable(root, target, fs);
+    await recoverInterrupted(root, fs);
+    const claim = await classifyTarget(root, target, fs);
     await mkdir(workDir, { recursive: true });
     await assertSameFilesystem(root, workDir, target);
 
@@ -475,12 +512,8 @@ export async function copyWorldPack({ repoRoot = checkoutRootFromScript(), fs = 
     const copies = [
       { relative: "manifest.json", absolute: await assertInside(source, manifestPath, "manifest.json") },
       { relative: sceneRelative, absolute: await assertInside(source, join(source, sceneRelative), "scene.json") },
-      {
-        relative: manifestRelative,
-        absolute: await assertInside(source, join(source, manifestRelative), "content"),
-      },
+      { relative: manifestRelative, absolute: await assertInside(source, join(source, manifestRelative), "content") },
     ];
-
     for (const id of assetIds) {
       const asset = manifest.assets[id];
       if (!asset || typeof asset !== "object") fail(`manifest.assets.${id} must be an object`);
@@ -496,82 +529,60 @@ export async function copyWorldPack({ repoRoot = checkoutRootFromScript(), fs = 
       copies.push({ relative: relativePath, absolute });
     }
 
-    // Everything validated. Stage inside .world-pack-work (never public/).
     const stamp = `${process.pid}-${Date.now()}`;
-    const stagingRel = join(WORK_DIR_REL, `stage-${stamp}`);
-    const backupRel = join(WORK_DIR_REL, `backup-${stamp}`);
-    const stagingAbs = join(root, stagingRel);
-    const backupAbs = join(root, backupRel);
+    const stagingAbs = join(workDir, `stage-${stamp}`);
+    const backupAbs = join(workDir, `backup-${stamp}`);
     const written = [];
+
+    // 2. stage everything, recording the digests we will verify on adoption.
+    await mkdir(stagingAbs, { recursive: true });
+    const stagedFiles = [];
+    for (const entry of copies) {
+      const destination = join(stagingAbs, entry.relative);
+      await mkdir(dirname(destination), { recursive: true });
+      await copyFile(entry.absolute, destination);
+      stagedFiles.push({ path: entry.relative, sha256: await sha256File(destination) });
+      written.push(entry.relative);
+    }
+    const stagedIdentity = identityOf(await lstatOrNull(fs, stagingAbs));
+    maybeDie("staged");
+
+    // 3. earlier classification cannot authorise what appeared meanwhile.
+    assertClaimStillHolds(claim, await classifyTarget(root, target, fs));
+
+    // 4. record the staged instance and previous state BEFORE any rename.
+    await writeTransaction(root, {
+      version: TRANSACTION_VERSION,
+      id: stamp,
+      target: TARGET_REL,
+      source: SOURCE_REL,
+      staging: `${WORK_DIR_REL}/stage-${stamp}`,
+      backup: `${WORK_DIR_REL}/backup-${stamp}`,
+      phase: "prepared",
+      previous: { state: claim.state, identity: claim.identity },
+      stagedIdentity,
+      stagedFiles,
+    });
+
     try {
-      // Write a recoverable record up front: which instance we are about to
-      // replace (or null on a cold first run) and the staging/backup paths this
-      // transaction owns. If the process dies at any later point, recovery can
-      // attribute what it finds on disk to this transaction.
-      const previousIdentity = claim.firstWrite ? null : claim.identity;
-      await writeTransaction(root, {
-        version: TRANSACTION_VERSION,
-        id: stamp,
-        target: TARGET_REL,
-        source: SOURCE_REL,
-        staging: relative(root, stagingAbs),
-        backup: relative(root, backupAbs),
-        phase: "staging",
-        previous: previousIdentity,
-        installed: null,
-      });
-
-      for (const entry of copies) {
-        const destination = join(stagingAbs, entry.relative);
-        await mkdir(dirname(destination), { recursive: true });
-        await copyFile(entry.absolute, destination);
-        written.push(entry.relative);
+      // 5. swap: only an owned target is renamed to backup.
+      if (claim.state === "owned") {
+        maybeFail("rename-backup", "injected backup rename failure");
+        await rename(target, backupAbs);
+        maybeDie("backed-up");
+      } else if (claim.state === "empty") {
+        await rmdir(target); // non-recursive: fails if it became non-empty
       }
-      await breakpoint("staged");
+      maybeFail("rename-stage", "injected staging rename failure");
+      await rename(stagingAbs, target);
+      maybeDie("renamed");
 
-      // Re-check identity right before the swap: if the directory at the target
-      // changed since we claimed it, stop instead of replacing foreign data.
-      const liveInfo = await lstatOrNull(target);
-      const liveIdentity = identityOf(liveInfo);
-      if (!claim.firstWrite && !sameIdentity(claim.identity, liveIdentity)) {
-        fail(
-          `the destination changed while the import was running: ${relative(root, target)}\n` +
-            `  refusing to replace it; re-run after confirming nothing else wrote there.`,
-        );
-      }
-
-      await swapIn(root, {
-        target,
-        stagingAbs,
-        backupAbs,
-        transaction: async () => {
-          // Record the installed instance so recovery after this point can tell
-          // "the swap completed" from "the swap never happened".
-          await writeTransaction(root, {
-            version: TRANSACTION_VERSION,
-            id: stamp,
-            target: TARGET_REL,
-            source: SOURCE_REL,
-            staging: relative(root, stagingAbs),
-            backup: relative(root, backupAbs),
-            phase: "swapped",
-            previous: previousIdentity,
-            installed: identityOf(await lstatOrNull(target)),
-          });
-        },
-      });
-      await breakpoint("swapped");
-      // Every successful swap refreshes ownership to the newly installed
-      // directory instance, so a later same-path lookalike is not mistaken for it.
-      await writeOwnership(root, identityOf(await lstatOrNull(target)));
+      // 6. commit: ownership first, then backup, then the transaction.
+      await writeOwnership(root, identityOf(await lstatOrNull(fs, target)));
+      if (claim.state === "owned") await rm(backupAbs, { recursive: true, force: true });
       await clearTransaction(root);
     } catch (error) {
-      // Best-effort: put the old pack back and drop our staging.
-      const backupExists = (await lstatOrNull(backupAbs)) !== null;
-      const targetExists = (await lstatOrNull(target)) !== null;
-      if (!targetExists && backupExists) await rename(backupAbs, target).catch(() => {});
-      await rm(stagingAbs, { recursive: true, force: true }).catch(() => {});
-      await clearTransaction(root).catch(() => {});
+      await rollback({ claim, target, stagingAbs, backupAbs, fs });
       throw error;
     }
 
@@ -582,21 +593,24 @@ export async function copyWorldPack({ repoRoot = checkoutRootFromScript(), fs = 
 }
 
 /**
- * Move the current target aside, move the prepared staging into place, then
- * drop the backup. Two renames; the transaction record marks each phase so an
- * interrupted run can be recovered.
+ * Best-effort restore after a failure inside the swap/commit block. Leaves the
+ * transaction and any backup in place when the previous pack cannot be proven
+ * restored, so the next run's recovery can finish the job.
  */
-async function swapIn(root, { target, stagingAbs, backupAbs, transaction }) {
-  const hadTarget = (await lstatOrNull(target)) !== null;
-  if (hadTarget) await rename(target, backupAbs);
-  try {
-    await rename(stagingAbs, target);
-  } catch (error) {
-    if (hadTarget) await rename(backupAbs, target);
-    throw error;
+async function rollback({ claim, target, stagingAbs, backupAbs, fs }) {
+  const targetInfo = await lstatOrNull(fs, target);
+  const backupInfo = await lstatOrNull(fs, backupAbs);
+
+  if (claim.state === "owned" && !targetInfo && backupInfo) {
+    try {
+      maybeFail("rollback", "injected rollback failure");
+      await rename(backupAbs, target);
+    } catch {
+      /* leave backup + transaction for the next run's recovery */
+      return;
+    }
   }
-  await transaction();
-  if (hadTarget) await rm(backupAbs, { recursive: true, force: true });
+  await rm(stagingAbs, { recursive: true, force: true }).catch(() => {});
 }
 
 const isMain =
@@ -604,7 +618,6 @@ const isMain =
   resolve(process.argv[1]) === fileURLToPath(import.meta.url);
 
 if (isMain) {
-  // Only a repository root may be injected (for tests); production passes none.
   const args = process.argv.slice(2);
   const rootFlag = args.find((arg) => arg.startsWith("--repo-root="));
   const stray = args.filter((arg) => arg !== rootFlag);

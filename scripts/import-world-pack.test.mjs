@@ -237,69 +237,36 @@ describe("import-world-pack command", () => {
     expect(work).toContain("ownership.json");
   });
 
-  it("recovers an interrupted run that died between the two renames", async () => {
-    const root = await makeCheckout();
-    expect(runImport([`--repo-root=${root}`]).status).toBe(0);
-
-    const v1 = join(root, "public/world/v1");
-    const work = join(root, ".world-pack-work");
-    const backup = join(work, "backup-111-222");
-    // Simulate: old v1 already moved aside, new v1 not swapped in, run killed.
-    await rename(v1, backup);
-    await writeFile(
-      join(work, "transaction.json"),
-      JSON.stringify({
-        version: 2,
-        target: "public/world/v1",
-        source: "tuvis-world/05_handoff/v1",
-        staging: ".world-pack-work/stage-111-222",
-        backup: ".world-pack-work/backup-111-222",
-        phase: "staging",
-      }),
-    );
-
-    expect(runImport([`--repo-root=${root}`]).status).toBe(0);
-    await expect(stat(join(v1, "manifest.json"))).resolves.toBeTruthy();
-    await expect(stat(backup)).rejects.toThrow();
-    await expect(stat(join(work, "transaction.json"))).rejects.toThrow();
-  });
-
-  // Task 2 A: a real child process dies between the two renames, leaving a real
-  // lock behind. A plain retry is blocked; after removing the confirmed-stale
-  // lock, the rerun restores and completes.
-  it("recovers a real interrupted overwrite after the stale lock is cleared", async () => {
+  // Task 2 A: old v1 already moved to backup, new v1 not yet in place.
+  it("restores the previous pack when killed after moving it to backup", async () => {
     const root = await makeCheckout();
     expect(runImport([`--repo-root=${root}`]).status).toBe(0);
     const v1 = join(root, "public/world/v1");
-    const before = await readFile(join(v1, "manifest.json"), "utf8");
+    await writeFile(join(v1, "orig-marker.txt"), "ORIGINAL");
 
-    const killed = runImport([`--repo-root=${root}`], { env: { TUVIS_IMPORT_BREAKPOINT: "staged" } });
+    const killed = runImport([`--repo-root=${root}`], { env: { TUVIS_IMPORT_BREAKPOINT: "backed-up" } });
     expect(killed.status).toBe(137);
+    await expect(stat(v1)).rejects.toThrow(); // old pack is now in backup
+    const backups = (await readdir(join(root, ".world-pack-work"))).filter((n) => n.startsWith("backup-"));
+    expect(backups).toHaveLength(1);
 
-    // Lock stays behind and blocks an immediate retry.
-    const blocked = runImport([`--repo-root=${root}`]);
-    expect(blocked.status).not.toBe(0);
-    expect(blocked.stderr).toMatch(/already running/i);
-    expect(await readFile(join(v1, "manifest.json"), "utf8")).toBe(before);
-
-    // Operator confirms no importer is running, clears only the lock, re-runs.
+    // Confirm no importer is running, clear only the lock, re-run.
     await rm(join(root, ".world-pack-work/lock"));
     const rerun = runImport([`--repo-root=${root}`]);
     expect(rerun.status, rerun.stderr).toBe(0);
     const manifest = JSON.parse(await readFile(join(v1, "manifest.json"), "utf8"));
     expect(Object.keys(manifest.assets)).toHaveLength(25);
+    // Backup consumed, only the fresh pack remains.
     const work = await readdir(join(root, ".world-pack-work"));
-    expect(work.filter((n) => n.startsWith("stage-") || n.startsWith("backup-"))).toEqual([]);
-    await expect(stat(join(root, ".world-pack-work/transaction.json"))).rejects.toThrow();
+    expect(work.filter((n) => n.startsWith("backup-") || n.startsWith("stage-"))).toEqual([]);
   });
 
-  // Task 2 B: cold first generation dies after the swap but before ownership is
-  // written. The rerun must adopt the installed instance, not refuse it.
-  it("adopts the installed directory when a cold run dies before writing ownership", async () => {
+  // Task 2 B1: cold first run dies right after rename(stage, v1), before any
+  // ownership write. Rerun must adopt the installed instance.
+  it("adopts the installed directory when a cold run dies right after rename", async () => {
     const root = await makeCheckout();
-    const killed = runImport([`--repo-root=${root}`], { env: { TUVIS_IMPORT_BREAKPOINT: "swapped" } });
+    const killed = runImport([`--repo-root=${root}`], { env: { TUVIS_IMPORT_BREAKPOINT: "renamed" } });
     expect(killed.status).toBe(137);
-    // New v1 is in place, ownership is not yet written.
     await expect(stat(join(root, "public/world/v1/manifest.json"))).resolves.toBeTruthy();
     await expect(stat(join(root, ".world-pack-work/ownership.json"))).rejects.toThrow();
 
@@ -308,16 +275,78 @@ describe("import-world-pack command", () => {
     expect(rerun.status, rerun.stderr).toBe(0);
     const record = JSON.parse(await readFile(join(root, ".world-pack-work/ownership.json"), "utf8"));
     expect(Number.isFinite(record.identity?.ino)).toBe(true);
-
-    // A further run still succeeds.
+    // Further run still succeeds.
     expect(runImport([`--repo-root=${root}`]).status).toBe(0);
   });
 
-  it("stops on a transaction whose target it cannot attribute", async () => {
+  // Task 2 B2: overwrite dies right after rename; rerun recovers and completes.
+  it("recovers an overwrite killed right after the new pack was renamed in", async () => {
     const root = await makeCheckout();
     expect(runImport([`--repo-root=${root}`]).status).toBe(0);
-    // Replace the owned instance and inject a transaction claiming an unrelated
-    // installed instance, so neither `installed` nor `previous` match.
+    const v1 = join(root, "public/world/v1");
+    await writeFile(join(v1, "orig-marker.txt"), "ORIGINAL");
+
+    const killed = runImport([`--repo-root=${root}`], { env: { TUVIS_IMPORT_BREAKPOINT: "renamed" } });
+    expect(killed.status).toBe(137);
+
+    await rm(join(root, ".world-pack-work/lock"));
+    const rerun = runImport([`--repo-root=${root}`]);
+    expect(rerun.status, rerun.stderr).toBe(0);
+    const manifest = JSON.parse(await readFile(join(v1, "manifest.json"), "utf8"));
+    expect(Object.keys(manifest.assets)).toHaveLength(25);
+    const work = await readdir(join(root, ".world-pack-work"));
+    expect(work.filter((n) => n.startsWith("backup-") || n.startsWith("stage-"))).toEqual([]);
+  });
+
+  // Task 2 C1: ownership write fails — backup and transaction must survive the
+  // failure so the next run can finish; the old pack is not silently lost.
+  it("keeps the backup and transaction when the ownership write fails", async () => {
+    const root = await makeCheckout();
+    expect(runImport([`--repo-root=${root}`]).status).toBe(0);
+    const v1 = join(root, "public/world/v1");
+    await writeFile(join(v1, "orig-marker.txt"), "ORIGINAL");
+
+    const failed = runImport([`--repo-root=${root}`], { env: { TUVIS_IMPORT_BREAKPOINT: "fail:ownership" } });
+    expect(failed.status).not.toBe(0);
+    expect(failed.stderr).toMatch(/injected ownership write failure/i);
+    const work = await readdir(join(root, ".world-pack-work"));
+    expect(work.filter((n) => n.startsWith("backup-"))).toHaveLength(1);
+    await expect(stat(join(root, ".world-pack-work/transaction.json"))).resolves.toBeTruthy();
+
+    // Without the fault, the next run recovers and completes.
+    const ok = runImport([`--repo-root=${root}`]);
+    expect(ok.status, ok.stderr).toBe(0);
+    const after = await readdir(join(root, ".world-pack-work"));
+    expect(after.filter((n) => n.startsWith("backup-") || n.startsWith("stage-"))).toEqual([]);
+    await expect(stat(join(root, ".world-pack-work/transaction.json"))).rejects.toThrow();
+  });
+
+  // Task 2 C2: swap fails AND rollback fails — evidence is kept for recovery.
+  it("keeps evidence when both the swap and the rollback fail", async () => {
+    const root = await makeCheckout();
+    expect(runImport([`--repo-root=${root}`]).status).toBe(0);
+    const v1 = join(root, "public/world/v1");
+    await writeFile(join(v1, "orig-marker.txt"), "ORIGINAL");
+
+    const failed = runImport([`--repo-root=${root}`], {
+      env: { TUVIS_IMPORT_BREAKPOINT: "fail:rename-stage,fail:rollback" },
+    });
+    expect(failed.status).not.toBe(0);
+    await expect(stat(v1)).rejects.toThrow(); // old pack is in backup, new not in place
+    const work = await readdir(join(root, ".world-pack-work"));
+    expect(work.filter((n) => n.startsWith("backup-"))).toHaveLength(1);
+    await expect(stat(join(root, ".world-pack-work/transaction.json"))).resolves.toBeTruthy();
+
+    // Recovery restores the old pack, then the same run regenerates.
+    const ok = runImport([`--repo-root=${root}`]);
+    expect(ok.status, ok.stderr).toBe(0);
+    const manifest = JSON.parse(await readFile(join(v1, "manifest.json"), "utf8"));
+    expect(Object.keys(manifest.assets)).toHaveLength(25);
+  });
+
+  it("stops on a transaction whose staged instance is unknown", async () => {
+    const root = await makeCheckout();
+    expect(runImport([`--repo-root=${root}`]).status).toBe(0);
     const v1 = join(root, "public/world/v1");
     await rm(v1, { recursive: true, force: true });
     await mkdir(v1, { recursive: true });
@@ -325,15 +354,16 @@ describe("import-world-pack command", () => {
     await writeFile(
       join(root, ".world-pack-work/transaction.json"),
       JSON.stringify({
-        version: 2,
+        version: 3,
         id: "bogus",
         target: "public/world/v1",
         source: "tuvis-world/05_handoff/v1",
         staging: ".world-pack-work/stage-bogus",
         backup: ".world-pack-work/backup-bogus",
-        phase: "swapped",
-        previous: { dev: 1, ino: 1 },
-        installed: { dev: 2, ino: 2 },
+        phase: "prepared",
+        previous: { state: "owned", identity: { dev: 1, ino: 1 } },
+        stagedIdentity: { dev: 2, ino: 2 },
+        stagedFiles: [{ path: "manifest.json", sha256: "0".repeat(64) }],
       }),
     );
 
@@ -341,7 +371,6 @@ describe("import-world-pack command", () => {
     expect(result.status).not.toBe(0);
     expect(result.stderr).toMatch(/cannot attribute/i);
     expect(await readFile(join(v1, "foreign.txt"), "utf8")).toBe("FOREIGN");
-    // Evidence is kept.
     await expect(stat(join(root, ".world-pack-work/transaction.json"))).resolves.toBeTruthy();
   });
 
@@ -356,16 +385,16 @@ describe("import-world-pack command", () => {
     await expect(stat(join(root, "public/world/v1"))).rejects.toThrow();
   });
 
-  it("blocks on legacy residue left in public/world by an older importer", async () => {
+  it("blocks on legacy residue left in public/world, including v1.backup", async () => {
     const root = await makeCheckout();
-    const legacy = join(root, "public/world/.v1.stage-999-1");
+    const legacy = join(root, "public/world/v1.backup");
     await mkdir(legacy, { recursive: true });
-    await writeFile(join(legacy, "old.png"), "old");
+    await writeFile(join(legacy, "sentinel.txt"), "SENTINEL");
 
     const result = runImport([`--repo-root=${root}`]);
     expect(result.status).not.toBe(0);
-    expect(result.stderr).toMatch(/legacy World staging\/backup/i);
-    expect(await readFile(join(legacy, "old.png"), "utf8")).toBe("old");
+    expect(result.stderr).toMatch(/legacy World backup\/staging/i);
+    expect(await readFile(join(legacy, "sentinel.txt"), "utf8")).toBe("SENTINEL");
   });
 
   it("leaves the previous pack in place when the new source fails validation", async () => {
@@ -444,6 +473,46 @@ describe("import-world-pack command", () => {
   });
 
   // C: a readdir failure must be reported, not silently treated as "empty".
+  // Task 1: a directory that appears while staging must not be replaced, for
+  // both the absent and empty starting states. The hook creates v1 on the second
+  // classify (the pre-swap recheck), exactly the window the reviewer used.
+  for (const startState of ["absent", "empty"]) {
+    it(`refuses a directory that appears during staging when starting ${startState}`, async () => {
+      const root = await makeCheckout();
+      const v1 = join(root, "public/world/v1");
+      await mkdir(join(root, "public/world/audio"), { recursive: true });
+      await writeFile(join(root, "public/world/audio/s.mp3"), "AUDIO");
+      if (startState === "empty") await mkdir(v1, { recursive: true });
+
+      const realFs = await import("node:fs/promises");
+      const { copyWorldPack } = await import("./import-world-pack.mjs");
+      let targetLstats = 0;
+      const racingFs = {
+        ...realFs,
+        lstat: async (path, ...rest) => {
+          if (resolve(path) === resolve(v1)) {
+            targetLstats += 1;
+            // Second inspect = the recheck; a foreign writer wins the race.
+            if (targetLstats === 2) {
+              await realFs.mkdir(v1, { recursive: true });
+              await realFs.writeFile(join(v1, "user-sentinel.txt"), "MINE");
+            }
+          }
+          return realFs.lstat(path, ...rest);
+        },
+      };
+
+      await expect(copyWorldPack({ repoRoot: root, fs: racingFs })).rejects.toThrow(
+        /appeared|changed while the pack was being staged|no ownership record/i,
+      );
+      expect(await readFile(join(v1, "user-sentinel.txt"), "utf8")).toBe("MINE");
+      expect(await readFile(join(root, "public/world/audio/s.mp3"), "utf8")).toBe("AUDIO");
+      // No backup of the foreign directory was created.
+      const work = await readdir(join(root, ".world-pack-work")).catch(() => []);
+      expect(work.filter((n) => n.startsWith("backup-"))).toEqual([]);
+    });
+  }
+
   it("reports a directory read failure instead of treating it as empty", async () => {
     const root = await makeCheckout();
     expect(runImport([`--repo-root=${root}`]).status).toBe(0);
