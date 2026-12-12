@@ -2,20 +2,22 @@
 /**
  * Verify a built world bundle (default: dist/world/v1).
  *
+ * The bundle may not decide for itself what "complete" means. Expectations come
+ * from the handoff manifest in the checkout; the bundle is compared against it.
  * Checks that the build actually shipped what the handoff pack declares:
- * manifest/scene/content present, every manifest asset present with a matching
- * SHA-256, each asset decodable as WebP with the declared size, and no stale
- * pre-WebP PNG left behind. Run after `vite build`, in environments without
- * network access (CI), against the committed handoff pack as the only source.
+ * manifest/scene/content present and byte-identical to the handoff, every
+ * declared asset present with a matching SHA-256 and decodable WebP header, no
+ * unexpected files, and no stale PNG or staging/backup residue.
  *
- * Usage: node scripts/verify-built-world.mjs [dir]
+ * Usage: node scripts/verify-built-world.mjs [builtDir] [--handoff=<dir>]
  */
-import { readFile, readdir } from "node:fs/promises";
+import { readFile, readdir, lstat } from "node:fs/promises";
 import { createHash } from "node:crypto";
-import { join, resolve } from "node:path";
+import { join, relative, resolve, sep } from "node:path";
 import { fileURLToPath } from "node:url";
 
-const DEFAULT_DIR = "dist/world/v1";
+const DEFAULT_BUILT = "dist/world/v1";
+const DEFAULT_HANDOFF = "tuvis-world/05_handoff/v1";
 
 function fail(message) {
   throw new Error(`verify-built-world: ${message}`);
@@ -47,39 +49,113 @@ function webpInfo(data, id) {
   fail(`unsupported WebP chunk ${fourcc}: ${id}`);
 }
 
-async function listFiles(root, base = root) {
+/** Relative paths of every regular file under root. */
+async function listFiles(root) {
   const found = [];
-  for (const entry of await readdir(root, { withFileTypes: true })) {
-    const full = join(root, entry.name);
-    if (entry.isDirectory()) found.push(...(await listFiles(full, base)));
-    else found.push(resolve(full).slice(resolve(base).length + 1).replaceAll("\\", "/"));
-  }
-  return found;
+  const walk = async (dir) => {
+    for (const entry of await readdir(dir, { withFileTypes: true })) {
+      const full = join(dir, entry.name);
+      if (entry.isSymbolicLink()) fail(`symlink in bundle: ${relative(root, full)}`);
+      if (entry.isDirectory()) await walk(full);
+      else found.push(relative(root, full).split(sep).join("/"));
+    }
+  };
+  await walk(root);
+  return found.sort();
 }
 
-export async function verifyBuiltWorld(dir = DEFAULT_DIR) {
-  const root = resolve(dir);
-  const manifestRaw = await readFile(join(root, "manifest.json"), "utf8").catch(() => fail(`missing ${dir}/manifest.json`));
-  const manifest = JSON.parse(manifestRaw);
+async function readJson(path, label) {
+  let raw;
+  try {
+    raw = await readFile(path, "utf8");
+  } catch {
+    fail(`missing ${label}: ${path}`);
+  }
+  try {
+    return JSON.parse(raw);
+  } catch (error) {
+    fail(`${label} is not valid JSON: ${error.message}`);
+  }
+}
 
-  const assetIds = Object.keys(manifest.assets ?? {});
-  if (assetIds.length === 0) fail("manifest.assets is empty");
+/**
+ * Compare two manifests field by field for the fields that define the pack
+ * contract. A divergence names the asset and the field, so the message points
+ * at what drifted instead of just "mismatch".
+ */
+function assertManifestMatches(expected, actual) {
+  if (actual.schemaVersion !== expected.schemaVersion) {
+    fail(`manifest schemaVersion ${actual.schemaVersion} != handoff ${expected.schemaVersion}`);
+  }
+  const wantIds = Object.keys(expected.assets ?? {}).sort();
+  const gotIds = Object.keys(actual.assets ?? {}).sort();
+  const missing = wantIds.filter((id) => !gotIds.includes(id));
+  const extra = gotIds.filter((id) => !wantIds.includes(id));
+  if (missing.length) fail(`bundle manifest is missing assets: ${missing.join(", ")}`);
+  if (extra.length) fail(`bundle manifest has unexpected assets: ${extra.join(", ")}`);
 
-  for (const relative of [manifest.scenePath, manifest.contentPath]) {
-    if (typeof relative !== "string" || relative.length === 0) fail("manifest is missing scenePath/contentPath");
-    await readFile(join(root, relative)).catch(() => fail(`missing ${relative}`));
+  for (const id of wantIds) {
+    const want = expected.assets[id];
+    const got = actual.assets[id];
+    for (const field of ["path", "sha256", "width", "height", "alpha"]) {
+      if (got[field] !== want[field]) {
+        fail(`asset ${id} field ${field}: bundle ${JSON.stringify(got[field])} != handoff ${JSON.stringify(want[field])}`);
+      }
+    }
+  }
+  for (const field of ["scenePath", "contentPath"]) {
+    if (actual[field] !== expected[field]) {
+      fail(`manifest ${field}: bundle ${JSON.stringify(actual[field])} != handoff ${JSON.stringify(expected[field])}`);
+    }
+  }
+}
+
+export async function verifyBuiltWorld({
+  builtDir = DEFAULT_BUILT,
+  handoffDir = DEFAULT_HANDOFF,
+} = {}) {
+  const built = resolve(builtDir);
+  const handoff = resolve(handoffDir);
+
+  // 1. Expectations come from the handoff, never from the bundle.
+  const expectedManifestRaw = await readFile(join(handoff, "manifest.json"), "utf8").catch(() =>
+    fail(`missing handoff manifest: ${join(handoffDir, "manifest.json")}`),
+  );
+  const expected = JSON.parse(expectedManifestRaw);
+  const assetIds = Object.keys(expected.assets ?? {});
+  if (assetIds.length === 0) fail("handoff manifest.assets is empty");
+
+  const actualManifestRaw = await readFile(join(built, "manifest.json"), "utf8").catch(() =>
+    fail(`missing built manifest: ${join(builtDir, "manifest.json")}`),
+  );
+  let actual;
+  try {
+    actual = JSON.parse(actualManifestRaw);
+  } catch (error) {
+    fail(`built manifest is not valid JSON: ${error.message}`);
+  }
+  assertManifestMatches(expected, actual);
+
+  // 2. manifest/scene/content must be byte-identical to the handoff.
+  for (const rel of [expected.scenePath, expected.contentPath]) {
+    const wantBytes = await readFile(join(handoff, rel)).catch(() => fail(`missing handoff ${rel}`));
+    const gotBytes = await readFile(join(built, rel)).catch(() => fail(`missing built ${rel}`));
+    if (!wantBytes.equals(gotBytes)) fail(`${rel} differs from the handoff`);
+    let parsed;
+    try {
+      parsed = JSON.parse(gotBytes.toString("utf8"));
+    } catch (error) {
+      fail(`${rel} is not valid JSON: ${error.message}`);
+    }
+    if (parsed.schemaVersion !== 1) fail(`${rel} schemaVersion must be 1`);
   }
 
+  // 3. Every declared asset is present, hashes correctly and decodes as WebP.
   let alphaChecked = 0;
   for (const id of assetIds) {
-    const asset = manifest.assets[id];
-    if (!asset?.path?.endsWith(".webp")) fail(`asset ${id} is not WebP: ${asset?.path}`);
-    let data;
-    try {
-      data = await readFile(join(root, asset.path));
-    } catch {
-      fail(`missing asset ${id}: ${asset.path}`);
-    }
+    const asset = expected.assets[id];
+    if (!asset.path.endsWith(".webp")) fail(`asset ${id} is not WebP: ${asset.path}`);
+    const data = await readFile(join(built, asset.path)).catch(() => fail(`missing asset ${id}: ${asset.path}`));
     const digest = createHash("sha256").update(data).digest("hex");
     if (digest.toLowerCase() !== String(asset.sha256).toLowerCase()) fail(`checksum mismatch for ${id}`);
     const info = webpInfo(data, id);
@@ -90,11 +166,32 @@ export async function verifyBuiltWorld(dir = DEFAULT_DIR) {
     if (asset.alpha) alphaChecked += 1;
   }
 
-  const files = await listFiles(root);
-  const stalePng = files.filter((f) => f.toLowerCase().endsWith(".png"));
-  if (stalePng.length > 0) fail(`stale PNG in build output: ${stalePng.join(", ")}`);
+  // 4. The bundle must contain exactly the expected files — nothing missing,
+  //    nothing extra, no stale PNG, no staging/backup residue.
+  const expectedFiles = [
+    "manifest.json",
+    expected.scenePath,
+    expected.contentPath,
+    ...assetIds.map((id) => expected.assets[id].path),
+  ].sort();
+  const actualFiles = await listFiles(built);
+  const missingFiles = expectedFiles.filter((file) => !actualFiles.includes(file));
+  const extraFiles = actualFiles.filter((file) => !expectedFiles.includes(file));
+  if (missingFiles.length) fail(`bundle is missing files: ${missingFiles.join(", ")}`);
+  if (extraFiles.length) {
+    const residue = extraFiles.filter((f) => f.includes(".stage-") || f.includes(".old-"));
+    const stalePng = extraFiles.filter((f) => f.toLowerCase().endsWith(".png"));
+    const detail = [
+      residue.length ? `staging/backup residue: ${residue.join(", ")}` : "",
+      stalePng.length ? `stale PNG: ${stalePng.join(", ")}` : "",
+    ].filter(Boolean);
+    fail(
+      `bundle has unexpected files: ${extraFiles.join(", ")}` +
+        (detail.length ? ` (${detail.join("; ")})` : ""),
+    );
+  }
 
-  return { dir, assets: assetIds.length, files: files.length, alphaChecked };
+  return { built, handoff, assets: assetIds.length, files: actualFiles.length, alphaChecked };
 }
 
 const isMain =
@@ -102,11 +199,15 @@ const isMain =
   resolve(process.argv[1]) === fileURLToPath(import.meta.url);
 
 if (isMain) {
-  const dir = process.argv[2] ?? DEFAULT_DIR;
+  const args = process.argv.slice(2);
+  const handoffFlag = args.find((arg) => arg.startsWith("--handoff="));
+  const positional = args.filter((arg) => arg !== handoffFlag);
   try {
-    const result = await verifyBuiltWorld(dir);
+    const builtDir = positional[0] ?? DEFAULT_BUILT;
+    const handoffDir = handoffFlag ? handoffFlag.slice("--handoff=".length) : DEFAULT_HANDOFF;
+    const result = await verifyBuiltWorld({ builtDir, handoffDir });
     console.log(
-      `verify-built-world: PASS ${result.assets} assets (${result.alphaChecked} with alpha), ${result.files} files in ${result.dir}`,
+      `verify-built-world: PASS ${result.assets} assets (${result.alphaChecked} with alpha), ${result.files} files in ${builtDir}`,
     );
   } catch (error) {
     console.error(error instanceof Error ? error.message : error);
