@@ -144,7 +144,7 @@ describe("import-world-pack command", () => {
 
     const result = runImport([`--repo-root=${root}`]);
     expect(result.status).not.toBe(0);
-    expect(result.stderr).toMatch(/does not own/i);
+    expect(result.stderr).toMatch(/no ownership record|different directory/i);
 
     expect(await readFile(join(v1, "assets/old.png"), "utf8")).toBe("OLD");
   });
@@ -245,7 +245,7 @@ describe("import-world-pack command", () => {
     await writeFile(
       join(work, "transaction.json"),
       JSON.stringify({
-        version: 1,
+        version: 2,
         target: "public/world/v1",
         source: "tuvis-world/05_handoff/v1",
         staging: ".world-pack-work/stage-111-222",
@@ -300,5 +300,86 @@ describe("import-world-pack command", () => {
     expect(await readFile(join(v1, "sentinel.txt"), "utf8")).toBe("SENTINEL");
     const work = await readdir(join(root, ".world-pack-work"));
     expect(work.filter((n) => n.startsWith("stage-") || n.startsWith("backup-"))).toEqual([]);
+  });
+
+  // P1 (second review) A: a regular file at public/world/v1 must be refused,
+  // not treated as an empty directory and replaced.
+  it("refuses to replace a regular file at the target path", async () => {
+    const root = await makeCheckout();
+    await mkdir(join(root, "public/world"), { recursive: true });
+    const v1 = join(root, "public/world/v1");
+    await writeFile(v1, "I AM A FILE");
+
+    const result = runImport([`--repo-root=${root}`]);
+    expect(result.status).not.toBe(0);
+    expect(result.stderr).toMatch(/non-directory/i);
+    expect(await readFile(v1, "utf8")).toBe("I AM A FILE");
+  });
+
+  // P1 B: ownership is bound to the directory instance, not the path. A
+  // different directory placed at the same path after ours was moved away must
+  // not be deleted on the strength of the old record.
+  it("refuses a lookalike directory that replaced the owned one", async () => {
+    const root = await makeCheckout();
+    expect(runImport([`--repo-root=${root}`]).status).toBe(0);
+    const v1 = join(root, "public/world/v1");
+    const backup = join(root, "original-backup");
+    await rename(v1, backup);
+    await mkdir(v1, { recursive: true });
+    await writeFile(join(v1, "my-important.txt"), "USER FILE");
+
+    const result = runImport([`--repo-root=${root}`]);
+    expect(result.status).not.toBe(0);
+    expect(result.stderr).toMatch(/different directory|does not own|replaced/i);
+    expect(await readFile(join(v1, "my-important.txt"), "utf8")).toBe("USER FILE");
+    await expect(stat(join(backup, "manifest.json"))).resolves.toBeTruthy();
+  });
+
+  // D: cold generate then two more overwrites, each replacing the owned instance.
+  it("generates cold then overwrites twice, refreshing ownership each time", async () => {
+    const root = await makeCheckout();
+    const v1 = join(root, "public/world/v1");
+    await mkdir(join(root, "public/world/audio"), { recursive: true });
+    await writeFile(join(root, "public/world/audio/s.mp3"), "AUDIO");
+
+    for (let run = 1; run <= 3; run += 1) {
+      const result = runImport([`--repo-root=${root}`]);
+      expect(result.status, `run ${run}: ${result.stderr}`).toBe(0);
+      const record = JSON.parse(await readFile(join(root, ".world-pack-work/ownership.json"), "utf8"));
+      expect(record.version).toBe(2);
+      expect(Number.isFinite(record.identity?.dev)).toBe(true);
+      expect(Number.isFinite(record.identity?.ino)).toBe(true);
+    }
+
+    // A stale file dropped into the owned directory is cleared on the next run.
+    await writeFile(join(v1, "stale-old.png"), "old");
+    expect(runImport([`--repo-root=${root}`]).status).toBe(0);
+    await expect(stat(join(v1, "stale-old.png"))).rejects.toThrow();
+    expect(await readFile(join(root, "public/world/audio/s.mp3"), "utf8")).toBe("AUDIO");
+  });
+
+  // C: a readdir failure must be reported, not silently treated as "empty".
+  it("reports a directory read failure instead of treating it as empty", async () => {
+    const root = await makeCheckout();
+    expect(runImport([`--repo-root=${root}`]).status).toBe(0);
+    const v1 = join(root, "public/world/v1");
+    await writeFile(join(v1, "sentinel.txt"), "SENTINEL");
+
+    const realFs = await import("node:fs/promises");
+    const { copyWorldPack } = await import("./import-world-pack.mjs");
+    const failingFs = {
+      ...realFs,
+      readdir: async (dir, ...rest) => {
+        if (resolve(dir) === resolve(v1)) {
+          const error = new Error("permission denied");
+          error.code = "EACCES";
+          throw error;
+        }
+        return realFs.readdir(dir, ...rest);
+      },
+    };
+
+    await expect(copyWorldPack({ repoRoot: root, fs: failingFs })).rejects.toThrow(/cannot read target directory/i);
+    expect(await readFile(join(v1, "sentinel.txt"), "utf8")).toBe("SENTINEL");
   });
 });

@@ -30,12 +30,15 @@ import { createHash } from "node:crypto";
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import { fileURLToPath } from "node:url";
 
+/** Real filesystem, swappable only by tests. */
+const fsImpl = { copyFile, lstat, mkdir, open, readFile, readdir, realpath, rename, rm, stat, unlink, writeFile };
+
 const SOURCE_REL = "tuvis-world/05_handoff/v1";
 const TARGET_REL = "public/world/v1";
 /** Bookkeeping lives outside public/ so it can never be copied into a build. */
 const WORK_DIR_REL = ".world-pack-work";
-const OWNERSHIP_VERSION = 1;
-const TRANSACTION_VERSION = 1;
+const OWNERSHIP_VERSION = 2;
+const TRANSACTION_VERSION = 2;
 
 function fail(message) {
   throw new Error(`import-world-pack: ${message}`);
@@ -90,15 +93,32 @@ export function checkoutRootFromScript(scriptUrl = import.meta.url) {
 async function lstatOrNull(path) {
   try {
     return await lstat(path);
-  } catch {
-    return null;
+  } catch (error) {
+    if (error.code === "ENOENT") return null;
+    fail(`cannot inspect ${path}: ${error.code ?? error.message}`);
   }
+}
+
+/**
+ * Stable identity for a directory instance: the (dev, ino) pair survives a
+ * rename on the same filesystem, so it distinguishes "the directory this tool
+ * installed" from "a different directory that later appeared at the same path".
+ */
+function identityOf(info) {
+  if (!info) return null;
+  return { dev: info.dev, ino: info.ino };
+}
+
+function sameIdentity(a, b) {
+  return Boolean(a && b && Number.isFinite(a.dev) && Number.isFinite(a.ino) && a.dev === b.dev && a.ino === b.ino);
 }
 
 /**
  * Refuse to touch a destination reached through a symlink, a non-directory, or
  * a path that escapes the checkout. Walks every existing component from the
- * checkout root down to the destination.
+ * checkout root down to the destination, including the final segment: the
+ * target itself must be a directory if it exists. Anything other than ENOENT
+ * from lstat is an error, never treated as "missing".
  */
 async function assertRealTargetChain(root, targetAbs) {
   const rel = relative(root, targetAbs);
@@ -111,19 +131,29 @@ async function assertRealTargetChain(root, targetAbs) {
     const info = await lstatOrNull(current);
     if (!info) break; // missing tail is fine; it will be created
     if (info.isSymbolicLink()) fail(`refusing to write through a symlink: ${current}`);
-    if (current !== targetAbs && !info.isDirectory()) {
-      fail(`refusing to write through a non-directory: ${current}`);
-    }
+    if (!info.isDirectory()) fail(`refusing to write through a non-directory: ${current}`);
   }
+  // Re-check the target itself so a regular file at public/world/v1 is rejected
+  // rather than replaced.
+  const targetInfo = await lstatOrNull(targetAbs);
+  if (targetInfo && !targetInfo.isDirectory()) {
+    fail(`refusing to replace a non-directory target: ${targetAbs}`);
+  }
+  return identityOf(targetInfo);
 }
 
-/** Count entries in a directory; 0 for a missing directory. */
-async function entryCount(dir) {
+/**
+ * Whether a directory is empty. Only a successful readdir with no entries
+ * counts as empty; any failure is surfaced instead of assuming 0.
+ */
+async function isEmptyDir(fs, dir) {
+  let entries;
   try {
-    return (await readdir(dir)).length;
-  } catch {
-    return 0;
+    entries = await fs.readdir(dir);
+  } catch (error) {
+    fail(`cannot read target directory ${dir}: ${error.code ?? error.message}`);
   }
+  return entries.length === 0;
 }
 
 function ownershipPath(root) {
@@ -141,6 +171,7 @@ function lockPath(root) {
 /**
  * Read the ownership record. Returns null when absent or malformed; a record is
  * only trusted when its version, target and source all match this checkout.
+ * Version 2 binds ownership to a directory instance (dev/ino), not just a path.
  */
 async function readOwnership(root) {
   let record;
@@ -152,12 +183,21 @@ async function readOwnership(root) {
   if (!record || typeof record !== "object") return null;
   if (record.version !== OWNERSHIP_VERSION) return null;
   if (record.target !== TARGET_REL || record.source !== SOURCE_REL) return null;
+  if (!record.identity || !Number.isFinite(record.identity.dev) || !Number.isFinite(record.identity.ino)) {
+    return null;
+  }
   return record;
 }
 
-async function writeOwnership(root) {
+/**
+ * Record that this checkout owns the directory instance now at the target. Called
+ * after every successful swap, not just the first, so the identity always tracks
+ * the directory that is actually installed.
+ */
+async function writeOwnership(root, identity) {
+  if (!identity) fail("cannot record ownership without a directory identity");
   await mkdir(join(root, WORK_DIR_REL), { recursive: true });
-  const record = { version: OWNERSHIP_VERSION, target: TARGET_REL, source: SOURCE_REL };
+  const record = { version: OWNERSHIP_VERSION, target: TARGET_REL, source: SOURCE_REL, identity };
   const path = ownershipPath(root);
   const tmp = `${path}.tmp-${process.pid}`;
   await writeFile(tmp, `${JSON.stringify(record, null, 2)}\n`);
@@ -218,17 +258,30 @@ async function acquireLock(root) {
  * already be recorded as ours, otherwise we refuse rather than delete data we
  * did not create (e.g. a pre-this-PR public/world/v1 or a mistyped path).
  */
-async function assertTargetClaimable(root, targetAbs) {
-  const exists = (await lstatOrNull(targetAbs)) !== null;
-  if (!exists) return { firstWrite: true };
-  const count = await entryCount(targetAbs);
-  if (count === 0) return { firstWrite: true };
+/**
+ * Enforce the ownership rule for a non-empty destination. A first-time
+ * generation into a missing/empty target needs no record; a non-empty target is
+ * only replaceable when this checkout owns *this exact directory instance*.
+ * A stale record for a different directory that later appeared at the same path
+ * does not count as ownership (P1: a swapped-in lookalike directory must not be
+ * deleted on the strength of the old path-based record).
+ */
+async function assertTargetClaimable(root, targetAbs, fs) {
+  const info = await lstatOrNull(targetAbs);
+  if (!info) return { firstWrite: true, identity: null };
+  if (!info.isDirectory()) fail(`refusing to replace a non-directory target: ${targetAbs}`);
+  if (await isEmptyDir(fs, targetAbs)) return { firstWrite: true, identity: identityOf(info) };
 
   const record = await readOwnership(root);
-  if (record) return { firstWrite: false };
+  if (record && sameIdentity(record.identity, identityOf(info))) {
+    return { firstWrite: false, identity: identityOf(info) };
+  }
 
+  const reason = record
+    ? "its ownership record belongs to a different directory (the target was replaced)"
+    : "this checkout has no ownership record for it";
   fail(
-    `refusing to replace a non-empty destination that this checkout does not own: ${relative(root, targetAbs)}\n` +
+    `refusing to replace a non-empty destination: ${reason}: ${relative(root, targetAbs)}\n` +
       `  move it aside (e.g. mv ${TARGET_REL} ${TARGET_REL}.backup) and re-run, ` +
       `or delete it if you are sure it is a stale generated copy.`,
   );
@@ -319,7 +372,14 @@ async function assertNoLegacyPublicResidue(root) {
  * directory, then swap it in. `repoRoot` exists only so tests can point at a
  * temporary checkout; the destination is never caller-selectable.
  */
-export async function copyWorldPack({ repoRoot = checkoutRootFromScript() } = {}) {
+/**
+ * Validate the whole pack and copy it into public/world/v1 using a staging
+ * directory, then swap it in. `repoRoot` exists only so tests can point at a
+ * temporary checkout; the destination is never caller-selectable. `fs` exists
+ * only so tests can inject a failing readdir/stat without relying on the host
+ * filesystem's permission enforcement; production always uses node:fs/promises.
+ */
+export async function copyWorldPack({ repoRoot = checkoutRootFromScript(), fs = fsImpl } = {}) {
   const root = resolve(repoRoot);
   const source = join(root, SOURCE_REL);
   const target = join(root, TARGET_REL);
@@ -331,7 +391,7 @@ export async function copyWorldPack({ repoRoot = checkoutRootFromScript() } = {}
   const release = await acquireLock(root);
   try {
     await recoverInterrupted(root);
-    const claim = await assertTargetClaimable(root, target);
+    const claim = await assertTargetClaimable(root, target, fs);
     await mkdir(workDir, { recursive: true });
     await assertSameFilesystem(root, workDir, target);
 
@@ -406,15 +466,36 @@ export async function copyWorldPack({ repoRoot = checkoutRootFromScript() } = {}
         await copyFile(entry.absolute, destination);
         written.push(entry.relative);
       }
-      await swapIn(root, { target, stagingAbs, backupAbs, transaction: () => writeTransaction(root, {
-        version: TRANSACTION_VERSION,
-        target: TARGET_REL,
-        source: SOURCE_REL,
-        staging: relative(root, stagingAbs),
-        backup: relative(root, backupAbs),
-        phase: "swapped",
-      }) });
-      if (claim.firstWrite) await writeOwnership(root);
+      // Re-check identity right before the swap: if the directory at the target
+      // changed since we claimed it, stop instead of replacing foreign data.
+      const liveInfo = await lstatOrNull(target);
+      const liveIdentity = identityOf(liveInfo);
+      if (!claim.firstWrite && !sameIdentity(claim.identity, liveIdentity)) {
+        fail(
+          `the destination changed while the import was running: ${relative(root, target)}\n` +
+            `  refusing to replace it; re-run after confirming nothing else wrote there.`,
+        );
+      }
+
+      await swapIn(root, {
+        target,
+        stagingAbs,
+        backupAbs,
+        transaction: async () => {
+          await writeTransaction(root, {
+            version: TRANSACTION_VERSION,
+            target: TARGET_REL,
+            source: SOURCE_REL,
+            staging: relative(root, stagingAbs),
+            backup: relative(root, backupAbs),
+            phase: "swapped",
+            installed: identityOf(await lstatOrNull(target)),
+          });
+        },
+      });
+      // Every successful swap refreshes ownership to the newly installed
+      // directory instance, so a later same-path lookalike is not mistaken for it.
+      await writeOwnership(root, identityOf(await lstatOrNull(target)));
       await clearTransaction(root);
     } catch (error) {
       // Best-effort: put the old pack back and drop our staging.
