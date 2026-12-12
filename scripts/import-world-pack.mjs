@@ -3,9 +3,9 @@
  * Copy the approved Tuvis World handoff pack into public/world/v1.
  * Every asset is path-checked and SHA-256-verified before anything is written.
  */
-import { copyFile, mkdir, readFile, realpath } from "node:fs/promises";
+import { copyFile, mkdir, readFile, realpath, rename, rm, stat } from "node:fs/promises";
 import { createHash } from "node:crypto";
-import { dirname, isAbsolute, join, relative, resolve } from "node:path";
+import { basename, dirname, isAbsolute, join, relative, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
 
 const DEFAULT_SOURCE = "tuvis-world/05_handoff/v1";
@@ -112,16 +112,39 @@ export async function copyWorldPack(sourceDir, targetDir) {
     copies.push({ relative: relativePath, absolute });
   }
 
-  // All validation passed; only now touch the target directory.
+  // All validation passed. Write the whole pack into a sibling staging dir and
+  // swap it in as one step, so a failure or an old build can never leave a mix
+  // of stale and fresh files in the target.
+  const staging = join(dirname(target), `.${basename(target)}.stage-${process.pid}-${Date.now()}`);
   const written = [];
-  for (const entry of copies) {
-    const destination = join(target, entry.relative);
-    await mkdir(dirname(destination), { recursive: true });
-    await copyFile(entry.absolute, destination);
-    written.push(entry.relative);
+  try {
+    for (const entry of copies) {
+      const destination = join(staging, entry.relative);
+      await mkdir(dirname(destination), { recursive: true });
+      await copyFile(entry.absolute, destination);
+      written.push(entry.relative);
+    }
+    await replaceDir(staging, target);
+  } catch (error) {
+    await rm(staging, { recursive: true, force: true });
+    throw error;
   }
 
   return { manifest, target, written };
+}
+
+/** Swap a fully prepared directory into `target`, removing whatever was there. */
+async function replaceDir(staging, target) {
+  const backup = `${target}.old-${process.pid}-${Date.now()}`;
+  const hadTarget = await stat(target).then(() => true, () => false);
+  if (hadTarget) await rename(target, backup);
+  try {
+    await rename(staging, target);
+  } catch (error) {
+    if (hadTarget) await rename(backup, target);
+    throw error;
+  }
+  if (hadTarget) await rm(backup, { recursive: true, force: true });
 }
 
 const isMain =

@@ -1,6 +1,6 @@
 import { afterAll, describe, expect, it } from "vitest";
 import { spawnSync } from "node:child_process";
-import { mkdtemp, mkdir, readFile, rm, stat, writeFile } from "node:fs/promises";
+import { mkdtemp, mkdir, readFile, readdir, rm, stat, writeFile } from "node:fs/promises";
 import { createHash } from "node:crypto";
 import { dirname, join, resolve } from "node:path";
 import { tmpdir } from "node:os";
@@ -110,5 +110,40 @@ describe("import-world-pack command", () => {
     await expect(stat(join(target, "outside.png"))).rejects.toThrow();
     expect(await readFile(outside, "utf8")).toBe("approved-pixels");
     await rm(outside, { force: true });
+  });
+
+  it("regenerating replaces the whole directory and leaves no stale files", async () => {
+    const target = await makeTemp();
+    expect(runImport(PACK, target).status).toBe(0);
+
+    // Simulate a leftover from an older pack (e.g. a pre-WebP PNG) and a stray file.
+    const stalePng = join(target, "assets/scene/workshop-base.png");
+    await writeFile(stalePng, "old-png-bytes");
+    await writeFile(join(target, "leftover.txt"), "stale");
+
+    expect(runImport(PACK, target).status).toBe(0);
+
+    await expect(stat(stalePng)).rejects.toThrow();
+    await expect(stat(join(target, "leftover.txt"))).rejects.toThrow();
+    const manifest = JSON.parse(await readFile(join(target, "manifest.json"), "utf8"));
+    await expect(stat(join(target, manifest.assets.room.path))).resolves.toBeTruthy();
+    // No staging/backup directories left next to the target.
+    const siblings = await readdir(dirname(target));
+    expect(siblings.filter((name) => name.includes(".stage-") || name.includes(".old-"))).toEqual([]);
+  });
+
+  it("does not touch the existing target when the source fails validation", async () => {
+    const target = await makeTemp();
+    expect(runImport(PACK, target).status).toBe(0);
+    const before = await readFile(join(target, "manifest.json"), "utf8");
+
+    const source = await makeTemp();
+    await writeFixturePack(source, {
+      assetBytes: Buffer.from("tampered-pixels"),
+      sha: sha256(Buffer.from("original-pixels")),
+    });
+    expect(runImport(source, target).status).not.toBe(0);
+
+    expect(await readFile(join(target, "manifest.json"), "utf8")).toBe(before);
   });
 });

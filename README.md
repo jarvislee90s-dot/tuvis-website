@@ -11,7 +11,7 @@
 - 专题页：`/zh/world`、`/en/world`。W-01～W-07 七段图文：主视觉、角色、四装备图鉴、城市庆典短片、回路城设定、三篇故事档案、工坊入口。
 - 城市庆典短片：`public/video/circuitown-festival.mp4`（960×540 H.264，首帧封面 `circuitown-festival-poster.jpg`）。`preload="none"` + `poster`，不自动播放，点击后才请求视频字节。
 - 工坊：`/zh/world/workshop`、`/en/world/workshop`。固定斜俯视房间，点击地面移动、点击物件走近后互动；完成 Bug Buster 三模块收集、能源匣维修、拖拽/点击组装、装备架陈列，进度保存在浏览器 localStorage。
-- 素材与坐标唯一来源：`tuvis-world/05_handoff/v1/`（manifest / scene / content）。`node scripts/import-world-pack.mjs` 校验 SHA-256 后复制到 `public/world/v1/`，运行时不依赖生图、模型 API 或额外服务。
+- 素材与坐标唯一来源：`tuvis-world/05_handoff/v1/`（manifest / scene / content）。`public/world/v1/` **不入库**，由 `pnpm sync:world`（即 `node scripts/import-world-pack.mjs`）在 `pnpm dev` / `pnpm build` 前从该包校验 SHA-256 后生成：先写入同目录临时 staging，全部校验通过才整体换入，因此重复构建不会残留旧文件或旧 PNG。全新 checkout 无需预置 `public/world/v1` 也能开发与构建；运行时不依赖生图、模型 API 或额外服务。
 - 世界正文按中文交付；`/en` 路径保留英文导航与界面，并标注内容语言。界面文案由 `src/i18n/` 提供，中英键集保持 parity。
 - 验收记录与截图：`docs/qa/tuvis-world-desktop.md`、`docs/qa/screenshots/`。浏览器复验脚本：`node scripts/qa-cdp.mjs`（只读四路由探针）与 `node scripts/qa-world-interactions.mjs`（真实鼠标主链路、取消、双输入、缩放、深链接）。两者需要先启动 `pnpm preview --host 127.0.0.1 --port 4173` 与带 `--remote-debugging-port=9222` 的 Chrome。
 - 背景音乐：Sappheiros – Universe（CC BY 3.0，经 BreakingCopyright）；工坊右上角可开关，来源与署名见 `public/world/audio/README.md`。
@@ -28,8 +28,11 @@ pnpm dev          # 零网络、秒开（内容用仓内副本）——macOS 可
 | `pnpm dev` | 零网络 | 日常起服务 |
 | `pnpm dev:sync` | 先同步（15s 预算）再起 | 带主仓最新内容起服务 |
 | `pnpm sync` | 手动同步 | 立刻拉主仓最新文档/日志/矩阵，失败自动用副本 |
-| `pnpm build` | 同步 + 构建 | 与 CI 同一条命令，本地仅预览验证 |
+| `pnpm build` | 同步 + 构建 | 与 CI 同一条命令，本地仅预览验证（World 素材在此步生成并校验产物） |
+| `pnpm build:offline` | 零网络 | CI 用：内容走仓内副本，World 仍从 `tuvis-world/` 生成 |
 | `pnpm test` | — | vitest（i18n parity / 零 Han 门禁 / tokens / player / ledger / 下载 / 同步闸门 / 兔维斯世界 / 文档一致性） |
+| `pnpm sync:world` | 零网络 | 只按 `tuvis-world/05_handoff/v1/` 重新生成 `public/world/v1` |
+| `pnpm verify:world` | 零网络 | 校验 `dist/world/v1`：25 张图齐全、SHA-256 与尺寸匹配、无旧 PNG |
 | `pnpm sync:changelog` / `pnpm sync:manual` | 手动 | 单独同步某一类内容 |
 
 ### macOS 一键启动 / 关闭
@@ -43,7 +46,7 @@ pnpm dev          # 零网络、秒开（内容用仓内副本）——macOS 可
 ./scripts/dev-stop.sh
 ```
 
-服务地址：<http://127.0.0.1:5173/zh/world>。首次运行若没有 `node_modules`，脚本会自动用 `npx pnpm@10.20.0` 安装依赖；PID 与日志写在 `.dev-server.pid` / `.dev-server.log`。
+服务地址：<http://127.0.0.1:5173/zh/world>。首次运行若没有 `node_modules`，脚本会自动用 `npx pnpm@10.20.0` 安装依赖；随后先执行 `sync:world` 生成 `public/world/v1`（不入库），再启动 Vite。PID 与日志写在 `.dev-server.pid` / `.dev-server.log`。
 
 ## 更新机制
 

@@ -49,6 +49,7 @@ tag 语法与保护：稳定 tag 为 `vMAJOR.MINOR.PATCH[.N]`（第 4 段为网�
 - **Pages 项目与自定义域名**：Pages 项目 `tuvis` 由部署 workflow 的 ensure 步骤幂等创建（CI 下 wrangler 不会自动建项目；已存在则跳过）；随后在 Cloudflare 控制台 Workers & Pages → `tuvis` → Custom domains 绑定 `tuvis.app`（域名与项目同账号，DNS 自动配置）。
 - **恢复 PAT**：`RELEASE_RECOVERY_PAT` 是 fine-grained PAT（仅限本仓库，Contents / Actions / Workflows 均为 read & write），供恢复编排创建 marker 分支；未配置时回退 GITHUB_TOKEN，此时恢复会在 marker 步骤失败。
 - **部署的是哪个包？** 无需手动打包：GitHub Actions 云端执行 `pnpm build`（内容钉网站 + Tuvis 双 tag）产出 `site/dist`，经 wrangler 直传 Cloudflare Pages；本地 build 仅作预览/验证。
+- **World 素材的生成时机**：`public/world/v1/` 不入库，是构建期产物。`pnpm build` 在 Vite 打包前执行 `pnpm sync:world`（即 `scripts/import-world-pack.mjs`），从仓内唯一源 `tuvis-world/05_handoff/v1/` 校验 SHA-256 后生成：先写同目录临时 staging，全部通过才整体换入，重复构建不残留旧文件。`pnpm dev`、`dev:sync`、`sync` 与 macOS 一键启动（`scripts/dev-start.sh`）走同一入口，全新 checkout 无需预置该目录。产物在 `vite build` 后由 `scripts/verify-built-world.mjs` 校验（25 张图齐全、哈希与尺寸匹配、无旧 PNG）。PR CI 的 `world-build` job 用离线内容同步跑 `build:offline` + `verify:world`，不依赖 Tuvis 主仓实时拉取。
 - **旧 GitHub Pages 关停**（若尚未处理）：托管迁至 Cloudflare 后，`github-pages` Environment 不再参与发布；验证新站后在仓库 Settings → Pages 关停旧站。
 
 ## 5. 同版本恢复机制

@@ -25,3 +25,7 @@ d2-viewport.png
 
 # offline render artifacts (scripts/render-duo-unfold.mjs)
 renders/
+
+# 构建期由 tuvis-world/05_handoff/v1/ 生成（pnpm sync:world / import-world-pack.mjs）。
+# 唯一素材源在 tuvis-world/，这里只是交付产物，不入库。
+public/world/v1/
