@@ -112,6 +112,49 @@ describe("verifyBuiltWorld", () => {
     await expect(verifyBuiltWorld({ builtDir: built, handoffDir: HANDOFF })).rejects.toThrow(/unexpected files/);
   });
 
+  // Task 3 A: frames cleared / coreAssets changed / one frame anchor moved
+  // must all fail even though the 25 images and three JSON files are intact.
+  it("fails when the bundle manifest drops its frame table", async () => {
+    const { built } = await makeBundle();
+    await writeManifest(join(built, "manifest.json"), (m) => { m.frames = {}; });
+    await expect(verifyBuiltWorld({ builtDir: built, handoffDir: HANDOFF })).rejects.toThrow(
+      /byte-for-byte|differs from the handoff/i,
+    );
+  });
+
+  it("fails when coreAssets changes without touching assets", async () => {
+    const { built } = await makeBundle();
+    await writeManifest(join(built, "manifest.json"), (m) => { m.coreAssets = []; });
+    await expect(verifyBuiltWorld({ builtDir: built, handoffDir: HANDOFF })).rejects.toThrow(/byte-for-byte/i);
+  });
+
+  it("fails when one frame's anchor drifts", async () => {
+    const { built } = await makeBundle();
+    await writeManifest(join(built, "manifest.json"), (m) => {
+      const [id] = Object.keys(m.frames);
+      m.frames[id].anchor = [0.123, 0.456];
+    });
+    await expect(verifyBuiltWorld({ builtDir: built, handoffDir: HANDOFF })).rejects.toThrow(/byte-for-byte/i);
+  });
+
+  // Task 3 B: residue beside v1 in dist/world, not inside it.
+  it("fails on a backup directory beside the bundle", async () => {
+    const { root } = await makeBundle();
+    await mkdir(join(root, "dist/world/v1.old-test"), { recursive: true });
+    await writeFile(join(root, "dist/world/v1.old-test/x.png"), "x");
+    await expect(
+      verifyBuiltWorld({ builtDir: join(root, "dist/world/v1"), handoffDir: HANDOFF }),
+    ).rejects.toThrow(/beside the bundle/i);
+  });
+
+  it("fails on a staging directory beside the bundle", async () => {
+    const { root } = await makeBundle();
+    await mkdir(join(root, "dist/world/.v1.stage-test"), { recursive: true });
+    await expect(
+      verifyBuiltWorld({ builtDir: join(root, "dist/world/v1"), handoffDir: HANDOFF }),
+    ).rejects.toThrow(/beside the bundle/i);
+  });
+
   it("reports a missing built manifest", async () => {
     const { built } = await makeBundle();
     await rm(join(built, "manifest.json"));

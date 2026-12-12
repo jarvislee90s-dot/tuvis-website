@@ -13,7 +13,7 @@
  */
 import { readFile, readdir, lstat } from "node:fs/promises";
 import { createHash } from "node:crypto";
-import { join, relative, resolve, sep } from "node:path";
+import { dirname, join, relative, resolve, sep } from "node:path";
 import { fileURLToPath } from "node:url";
 
 const DEFAULT_BUILT = "dist/world/v1";
@@ -125,16 +125,22 @@ export async function verifyBuiltWorld({
   const assetIds = Object.keys(expected.assets ?? {});
   if (assetIds.length === 0) fail("handoff manifest.assets is empty");
 
-  const actualManifestRaw = await readFile(join(built, "manifest.json"), "utf8").catch(() =>
+  const actualManifestBuffer = await readFile(join(built, "manifest.json")).catch(() =>
     fail(`missing built manifest: ${join(builtDir, "manifest.json")}`),
   );
   let actual;
   try {
-    actual = JSON.parse(actualManifestRaw);
+    actual = JSON.parse(actualManifestBuffer.toString("utf8"));
   } catch (error) {
     fail(`built manifest is not valid JSON: ${error.message}`);
   }
+  // Field-level diff first for a precise message, then require the whole file to
+  // match byte-for-byte: the importer copies it verbatim, so any drift (frames,
+  // coreAssets, anchors — anything not in the named fields) is a failure.
   assertManifestMatches(expected, actual);
+  if (!actualManifestBuffer.equals(Buffer.from(expectedManifestRaw, "utf8"))) {
+    fail("built manifest.json differs from the handoff byte-for-byte");
+  }
 
   // 2. manifest/scene/content must be byte-identical to the handoff.
   for (const rel of [expected.scenePath, expected.contentPath]) {
@@ -188,6 +194,25 @@ export async function verifyBuiltWorld({
     fail(
       `bundle has unexpected files: ${extraFiles.join(", ")}` +
         (detail.length ? ` (${detail.join("; ")})` : ""),
+    );
+  }
+
+  // 5. Sibling residue: dist/world may contain a stage/backup dir next to v1.
+  //    Those are never legitimate, and listFiles(built) cannot see them.
+  const worldDir = dirname(built);
+  let siblings;
+  try {
+    siblings = await readdir(worldDir);
+  } catch {
+    siblings = [];
+  }
+  const siblingResidue = siblings.filter(
+    (name) => name.startsWith(".v1.stage-") || name.startsWith("v1.old-") || name.startsWith(".v1.old-"),
+  );
+  if (siblingResidue.length > 0) {
+    fail(
+      `staging/backup residue beside the bundle in ${worldDir}: ` +
+        siblingResidue.map((n) => join(worldDir, n)).join(", "),
     );
   }
 
