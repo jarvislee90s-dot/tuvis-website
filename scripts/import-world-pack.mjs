@@ -83,15 +83,15 @@ function assertSafeRelativePath(value, label) {
   return value;
 }
 
-async function sha256File(file) {
-  const buffer = await readFile(file);
+async function sha256File(fs, file) {
+  const buffer = await fs.readFile(file);
   return createHash("sha256").update(buffer).digest("hex");
 }
 
-async function readJsonFile(file, label) {
+async function readJsonFile(fs, file, label) {
   let raw;
   try {
-    raw = await readFile(file, "utf8");
+    raw = await fs.readFile(file, "utf8");
   } catch (error) {
     fail(`cannot read ${label}: ${error.message}`);
   }
@@ -102,11 +102,11 @@ async function readJsonFile(file, label) {
   }
 }
 
-async function assertInside(root, file, label) {
-  const resolvedRoot = await realpath(root);
+async function assertInside(fs, root, file, label) {
+  const resolvedRoot = await fs.realpath(root);
   let resolvedFile;
   try {
-    resolvedFile = await realpath(file);
+    resolvedFile = await fs.realpath(file);
   } catch (error) {
     fail(`${label} is missing: ${error.message}`);
   }
@@ -192,7 +192,7 @@ async function classifyTarget(root, targetAbs, fs) {
   const identity = identityOf(info);
   if (await isEmptyDir(fs, targetAbs)) return { state: "empty", identity };
 
-  const record = await readOwnership(root);
+  const record = await readOwnership(fs, root);
   if (record && sameIdentity(record.identity, identity)) return { state: "owned", identity };
 
   const reason = record
@@ -253,10 +253,10 @@ function lockPath(root) {
   return join(root, WORK_DIR_REL, "lock");
 }
 
-async function readOwnership(root) {
+async function readOwnership(fs, root) {
   let record;
   try {
-    record = JSON.parse(await readFile(ownershipPath(root), "utf8"));
+    record = JSON.parse(await fs.readFile(ownershipPath(root), "utf8"));
   } catch {
     return null;
   }
@@ -269,17 +269,17 @@ async function readOwnership(root) {
   return record;
 }
 
-async function writeJsonAtomic(path, record) {
+async function writeJsonAtomic(fs, path, record) {
   const tmp = `${path}.tmp-${process.pid}-${Date.now()}`;
-  await writeFile(tmp, `${JSON.stringify(record, null, 2)}\n`);
-  await rename(tmp, path);
+  await fs.writeFile(tmp, `${JSON.stringify(record, null, 2)}\n`);
+  await fs.rename(tmp, path);
 }
 
-async function writeOwnership(root, identity) {
+async function writeOwnership(fs, root, identity) {
   if (!identity) fail("cannot record ownership without a directory identity");
   maybeFail("ownership", "injected ownership write failure");
-  await mkdir(join(root, WORK_DIR_REL), { recursive: true });
-  await writeJsonAtomic(ownershipPath(root), {
+  await fs.mkdir(join(root, WORK_DIR_REL), { recursive: true });
+  await writeJsonAtomic(fs, ownershipPath(root), {
     version: OWNERSHIP_VERSION,
     target: TARGET_REL,
     source: SOURCE_REL,
@@ -287,10 +287,10 @@ async function writeOwnership(root, identity) {
   });
 }
 
-async function readTransaction(root) {
+async function readTransaction(fs, root) {
   let record;
   try {
-    record = JSON.parse(await readFile(transactionPath(root), "utf8"));
+    record = JSON.parse(await fs.readFile(transactionPath(root), "utf8"));
   } catch {
     return null;
   }
@@ -304,25 +304,25 @@ async function readTransaction(root) {
   return record;
 }
 
-async function writeTransaction(root, record) {
-  await mkdir(join(root, WORK_DIR_REL), { recursive: true });
-  await writeJsonAtomic(transactionPath(root), record);
+async function writeTransaction(fs, root, record) {
+  await fs.mkdir(join(root, WORK_DIR_REL), { recursive: true });
+  await writeJsonAtomic(fs, transactionPath(root), record);
 }
 
-async function clearTransaction(root) {
-  await unlink(transactionPath(root)).catch(() => {});
+async function clearTransaction(fs, root) {
+  await fs.unlink(transactionPath(root)).catch(() => {});
 }
 
 /** Only one importer may mutate the target at a time per checkout. */
-async function acquireLock(root) {
-  await mkdir(join(root, WORK_DIR_REL), { recursive: true });
+async function acquireLock(fs, root) {
+  await fs.mkdir(join(root, WORK_DIR_REL), { recursive: true });
   const path = lockPath(root);
   try {
-    const handle = await open(path, "wx");
+    const handle = await fs.open(path, "wx");
     await handle.writeFile(JSON.stringify({ pid: process.pid, at: new Date().toISOString() }));
     await handle.close();
     return async () => {
-      await unlink(path).catch(() => {});
+      await fs.unlink(path).catch(() => {});
     };
   } catch (error) {
     if (error.code === "EEXIST") {
@@ -336,10 +336,10 @@ async function acquireLock(root) {
 }
 
 /** Staging/backup must share a filesystem with the target to use rename. */
-async function assertSameFilesystem(root, workDir, targetAbs) {
-  await mkdir(dirname(targetAbs), { recursive: true });
-  const parent = await stat(dirname(targetAbs));
-  const work = await stat(workDir);
+async function assertSameFilesystem(fs, root, workDir, targetAbs) {
+  await fs.mkdir(dirname(targetAbs), { recursive: true });
+  const parent = await fs.stat(dirname(targetAbs));
+  const work = await fs.stat(workDir);
   if (parent.dev !== work.dev) {
     fail(
       `staging area ${relative(root, workDir)} is on a different filesystem from ${relative(root, targetAbs)};\n` +
@@ -349,12 +349,12 @@ async function assertSameFilesystem(root, workDir, targetAbs) {
 }
 
 /** Verify a directory still holds the expected files with the expected digests. */
-async function verifyStaged(dirAbs, files) {
+async function verifyStaged(fs, dirAbs, files) {
   if (!Array.isArray(files) || files.length === 0) fail("transaction is missing the staged file list");
   for (const { path, sha256 } of files) {
     let data;
     try {
-      data = await readFile(join(dirAbs, path));
+      data = await fs.readFile(join(dirAbs, path));
     } catch {
       fail(`staged file missing: ${path}`);
     }
@@ -364,11 +364,38 @@ async function verifyStaged(dirAbs, files) {
 }
 
 /**
+ * Assert that whatever sits at `backupAbs` is still the directory this
+ * transaction moved there. Ownership is proven by the recorded previous
+ * identity, not by the path name or by the contents looking similar: another
+ * process can swap a different directory in at the same path.
+ *
+ * Returns the backup's identity when it matches, or `null` when there is no
+ * backup at all (a legitimate state for a cold first run). A backup that exists
+ * but does not match stops the run and keeps the evidence.
+ */
+async function requireOwnedBackup(fs, root, backupAbs, previous, context) {
+  const info = await lstatOrNull(fs, backupAbs);
+  if (!info) return null; // no backup is fine; caller decides what that means
+  if (!info.isDirectory()) {
+    fail(`refusing to touch a non-directory backup (${context}): ${relative(root, backupAbs)}`);
+  }
+  const identity = identityOf(info);
+  if (!previous || previous.state !== "owned" || !sameIdentity(previous.identity, identity)) {
+    fail(
+      `a backup at ${relative(root, backupAbs)} is not the directory this transaction recorded (${context});\n` +
+        `  expected identity ${JSON.stringify(previous?.identity ?? null)}, found ${JSON.stringify(identity)}.\n` +
+        `  stopping and keeping the transaction and the foreign directory in place.`,
+    );
+  }
+  return identity;
+}
+
+/**
  * Recover a transaction left by an interrupted run. Everything is decided from
  * on-disk identities; the recorded `phase` is only used to explain errors.
  */
 async function recoverInterrupted(root, fs) {
-  const record = await readTransaction(root);
+  const record = await readTransaction(fs, root);
   if (!record) return;
 
   const stagingAbs = join(root, record.staging);
@@ -387,31 +414,35 @@ async function recoverInterrupted(root, fs) {
 
   // A. The swap landed on the recorded staged instance: verify + commit it.
   if (targetIsStaged) {
-    await verifyStaged(targetAbs, record.stagedFiles);
-    await writeOwnership(root, targetIdentity);
-    if (backupInfo) await rm(backupAbs, { recursive: true, force: true });
-    if (stagingInfo) await rm(stagingAbs, { recursive: true, force: true });
-    await clearTransaction(root);
+    await verifyStaged(fs, targetAbs, record.stagedFiles);
+    // Confirm any backup is still ours BEFORE writing ownership or deleting it.
+    if (backupInfo) await requireOwnedBackup(fs, root, backupAbs, previous, "before commit");
+    await writeOwnership(fs, root, targetIdentity);
+    if (backupInfo) await fs.rm(backupAbs, { recursive: true, force: true });
+    if (stagingInfo) await fs.rm(stagingAbs, { recursive: true, force: true });
+    await clearTransaction(fs, root);
     return;
   }
 
   // B. The target is gone: restore the previous state if we can prove it.
   if (!targetInfo) {
     if (backupInfo && previous.state === "owned") {
-      await rename(backupAbs, targetAbs);
-      if (stagingInfo) await rm(stagingAbs, { recursive: true, force: true });
-      await clearTransaction(root);
+      // Only restore a backup that is still the recorded previous instance.
+      await requireOwnedBackup(fs, root, backupAbs, previous, "restore previous pack");
+      await fs.rename(backupAbs, targetAbs);
+      if (stagingInfo) await fs.rm(stagingAbs, { recursive: true, force: true });
+      await clearTransaction(fs, root);
       return;
     }
     if (previous.state === "absent") {
-      if (stagingInfo) await rm(stagingAbs, { recursive: true, force: true });
-      await clearTransaction(root);
+      if (stagingInfo) await fs.rm(stagingAbs, { recursive: true, force: true });
+      await clearTransaction(fs, root);
       return;
     }
     if (previous.state === "empty") {
-      if (stagingInfo) await rm(stagingAbs, { recursive: true, force: true });
-      await mkdir(targetAbs, { recursive: true });
-      await clearTransaction(root);
+      if (stagingInfo) await fs.rm(stagingAbs, { recursive: true, force: true });
+      await fs.mkdir(targetAbs, { recursive: true });
+      await clearTransaction(fs, root);
       return;
     }
     fail(
@@ -422,8 +453,8 @@ async function recoverInterrupted(root, fs) {
 
   // C. The target is still the previous instance: keep it, drop our staging.
   if (targetIsPrevious) {
-    if (stagingInfo) await rm(stagingAbs, { recursive: true, force: true });
-    await clearTransaction(root);
+    if (stagingInfo) await fs.rm(stagingAbs, { recursive: true, force: true });
+    await clearTransaction(fs, root);
     return;
   }
 
@@ -440,11 +471,11 @@ async function recoverInterrupted(root, fs) {
  * Includes the `v1.backup` name an earlier message suggested; never deleted
  * automatically because it may be the only copy.
  */
-async function assertNoLegacyPublicResidue(root) {
+async function assertNoLegacyPublicResidue(fs, root) {
   const worldDir = join(root, "public/world");
   let entries;
   try {
-    entries = await readdir(worldDir);
+    entries = await fs.readdir(worldDir);
   } catch (error) {
     if (error.code === "ENOENT") return;
     fail(`cannot scan ${relative(root, worldDir)}: ${error.code ?? error.message}`);
@@ -475,17 +506,17 @@ export async function copyWorldPack({ repoRoot = checkoutRootFromScript(), fs = 
   const workDir = join(root, WORK_DIR_REL);
 
   await assertTargetPath(root, target, fs);
-  await assertNoLegacyPublicResidue(root);
+  await assertNoLegacyPublicResidue(fs, root);
 
-  const release = await acquireLock(root);
+  const release = await acquireLock(fs, root);
   try {
     await recoverInterrupted(root, fs);
     const claim = await classifyTarget(root, target, fs);
-    await mkdir(workDir, { recursive: true });
-    await assertSameFilesystem(root, workDir, target);
+    await fs.mkdir(workDir, { recursive: true });
+    await assertSameFilesystem(fs, root, workDir, target);
 
     const manifestPath = join(source, "manifest.json");
-    const manifest = await readJsonFile(manifestPath, "manifest.json");
+    const manifest = await readJsonFile(fs, manifestPath, "manifest.json");
 
     if (!manifest || typeof manifest !== "object" || Array.isArray(manifest)) fail("manifest must be an object");
     if (manifest.schemaVersion !== 1) fail(`manifest schemaVersion must be 1, got ${manifest.schemaVersion}`);
@@ -499,20 +530,22 @@ export async function copyWorldPack({ repoRoot = checkoutRootFromScript(), fs = 
     const sceneRelative = assertSafeRelativePath(manifest.scenePath, "manifest.scenePath");
 
     const scene = await readJsonFile(
-      await assertInside(source, join(source, sceneRelative), "scene.json"),
+      fs,
+      await assertInside(fs, source, join(source, sceneRelative), "scene.json"),
       "scene.json",
     );
     const content = await readJsonFile(
-      await assertInside(source, join(source, manifestRelative), "content"),
+      fs,
+      await assertInside(fs, source, join(source, manifestRelative), "content"),
       "content",
     );
     if (scene?.schemaVersion !== 1) fail("scene schemaVersion must be 1");
     if (content?.schemaVersion !== 1) fail("content schemaVersion must be 1");
 
     const copies = [
-      { relative: "manifest.json", absolute: await assertInside(source, manifestPath, "manifest.json") },
-      { relative: sceneRelative, absolute: await assertInside(source, join(source, sceneRelative), "scene.json") },
-      { relative: manifestRelative, absolute: await assertInside(source, join(source, manifestRelative), "content") },
+      { relative: "manifest.json", absolute: await assertInside(fs, source, manifestPath, "manifest.json") },
+      { relative: sceneRelative, absolute: await assertInside(fs, source, join(source, sceneRelative), "scene.json") },
+      { relative: manifestRelative, absolute: await assertInside(fs, source, join(source, manifestRelative), "content") },
     ];
     for (const id of assetIds) {
       const asset = manifest.assets[id];
@@ -521,8 +554,8 @@ export async function copyWorldPack({ repoRoot = checkoutRootFromScript(), fs = 
       if (typeof asset.sha256 !== "string" || !/^[0-9a-f]{64}$/i.test(asset.sha256)) {
         fail(`manifest.assets.${id}.sha256 must be a SHA-256 hex digest`);
       }
-      const absolute = await assertInside(source, join(source, relativePath), `manifest.assets.${id}`);
-      const digest = await sha256File(absolute);
+      const absolute = await assertInside(fs, source, join(source, relativePath), `manifest.assets.${id}`);
+      const digest = await sha256File(fs, absolute);
       if (digest.toLowerCase() !== asset.sha256.toLowerCase()) {
         fail(`checksum mismatch for ${relativePath}: expected ${asset.sha256}, got ${digest}`);
       }
@@ -535,13 +568,13 @@ export async function copyWorldPack({ repoRoot = checkoutRootFromScript(), fs = 
     const written = [];
 
     // 2. stage everything, recording the digests we will verify on adoption.
-    await mkdir(stagingAbs, { recursive: true });
+    await fs.mkdir(stagingAbs, { recursive: true });
     const stagedFiles = [];
     for (const entry of copies) {
       const destination = join(stagingAbs, entry.relative);
-      await mkdir(dirname(destination), { recursive: true });
-      await copyFile(entry.absolute, destination);
-      stagedFiles.push({ path: entry.relative, sha256: await sha256File(destination) });
+      await fs.mkdir(dirname(destination), { recursive: true });
+      await fs.copyFile(entry.absolute, destination);
+      stagedFiles.push({ path: entry.relative, sha256: await sha256File(fs, destination) });
       written.push(entry.relative);
     }
     const stagedIdentity = identityOf(await lstatOrNull(fs, stagingAbs));
@@ -551,7 +584,8 @@ export async function copyWorldPack({ repoRoot = checkoutRootFromScript(), fs = 
     assertClaimStillHolds(claim, await classifyTarget(root, target, fs));
 
     // 4. record the staged instance and previous state BEFORE any rename.
-    await writeTransaction(root, {
+    const previous = { state: claim.state, identity: claim.identity };
+    await writeTransaction(fs, root, {
       version: TRANSACTION_VERSION,
       id: stamp,
       target: TARGET_REL,
@@ -559,30 +593,40 @@ export async function copyWorldPack({ repoRoot = checkoutRootFromScript(), fs = 
       staging: `${WORK_DIR_REL}/stage-${stamp}`,
       backup: `${WORK_DIR_REL}/backup-${stamp}`,
       phase: "prepared",
-      previous: { state: claim.state, identity: claim.identity },
+      previous,
       stagedIdentity,
       stagedFiles,
     });
 
+    let backedUp = false;
     try {
       // 5. swap: only an owned target is renamed to backup.
       if (claim.state === "owned") {
         maybeFail("rename-backup", "injected backup rename failure");
-        await rename(target, backupAbs);
+        await fs.rename(target, backupAbs);
         maybeDie("backed-up");
+        // Confirm we moved the instance we claimed, not something swapped in
+        // between the recheck and the rename. If not, stop before staging moves.
+        await requireOwnedBackup(fs, root, backupAbs, previous, "after moving target to backup");
+        backedUp = true;
       } else if (claim.state === "empty") {
-        await rmdir(target); // non-recursive: fails if it became non-empty
+        await fs.rmdir(target); // non-recursive: fails if it became non-empty
       }
       maybeFail("rename-stage", "injected staging rename failure");
-      await rename(stagingAbs, target);
+      await fs.rename(stagingAbs, target);
       maybeDie("renamed");
 
-      // 6. commit: ownership first, then backup, then the transaction.
-      await writeOwnership(root, identityOf(await lstatOrNull(fs, target)));
-      if (claim.state === "owned") await rm(backupAbs, { recursive: true, force: true });
-      await clearTransaction(root);
+      // 6. commit: ownership first, then (verified) backup, then the transaction.
+      await writeOwnership(fs, root, identityOf(await lstatOrNull(fs, target)));
+      if (backedUp) {
+        // Re-check right before the recursive delete: the path may have been
+        // swapped again since it was created.
+        await requireOwnedBackup(fs, root, backupAbs, previous, "before deleting backup");
+        await fs.rm(backupAbs, { recursive: true, force: true });
+      }
+      await clearTransaction(fs, root);
     } catch (error) {
-      await rollback({ claim, target, stagingAbs, backupAbs, fs });
+      await rollback({ claim, previous, root, target, stagingAbs, backupAbs, fs });
       throw error;
     }
 
@@ -595,22 +639,34 @@ export async function copyWorldPack({ repoRoot = checkoutRootFromScript(), fs = 
 /**
  * Best-effort restore after a failure inside the swap/commit block. Leaves the
  * transaction and any backup in place when the previous pack cannot be proven
- * restored, so the next run's recovery can finish the job.
+ * restored, so the next run's recovery can finish the job. Only restores a
+ * backup whose identity matches the recorded previous instance — anything else
+ * is left untouched for a human to inspect.
  */
-async function rollback({ claim, target, stagingAbs, backupAbs, fs }) {
+async function rollback({ claim, previous, root, target, stagingAbs, backupAbs, fs }) {
   const targetInfo = await lstatOrNull(fs, target);
   const backupInfo = await lstatOrNull(fs, backupAbs);
 
   if (claim.state === "owned" && !targetInfo && backupInfo) {
+    let owned = false;
     try {
-      maybeFail("rollback", "injected rollback failure");
-      await rename(backupAbs, target);
+      owned = (await requireOwnedBackup(fs, root, backupAbs, previous, "rollback")) !== null;
     } catch {
-      /* leave backup + transaction for the next run's recovery */
+      // A foreign directory is sitting at the backup path: do not restore or
+      // delete it, and do not clear the transaction. Just stop here.
       return;
     }
+    if (owned) {
+      try {
+        maybeFail("rollback", "injected rollback failure");
+        await fs.rename(backupAbs, target);
+      } catch {
+        /* leave backup + transaction for the next run's recovery */
+        return;
+      }
+    }
   }
-  await rm(stagingAbs, { recursive: true, force: true }).catch(() => {});
+  await fs.rm(stagingAbs, { recursive: true, force: true }).catch(() => {});
 }
 
 const isMain =

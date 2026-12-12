@@ -513,6 +513,107 @@ describe("import-world-pack command", () => {
     });
   }
 
+  // Review 4 A: a different directory swapped in at v1 after the transaction
+  // was recorded but before the first rename must not be moved to backup and
+  // deleted. The foreign directory is preserved and the transaction kept.
+  it("refuses a foreign directory that replaced v1 just before the backup rename", async () => {
+    const root = await makeCheckout();
+    const v1 = join(root, "public/world/v1");
+    await mkdir(join(root, "public/world/audio"), { recursive: true });
+    await writeFile(join(root, "public/world/audio/s.mp3"), "AUDIO");
+    expect(runImport([`--repo-root=${root}`]).status).toBe(0);
+
+    const realFs = await import("node:fs/promises");
+    const { copyWorldPack } = await import("./import-world-pack.mjs");
+    const txnPath = join(root, ".world-pack-work/transaction.json");
+    let injected = false;
+    const racingFs = {
+      ...realFs,
+      rename: async (from, to) => {
+        const result = await realFs.rename(from, to);
+        // As soon as the transaction lands, a foreign writer replaces v1.
+        if (to === txnPath && !injected) {
+          injected = true;
+          await realFs.rm(v1, { recursive: true, force: true });
+          await realFs.mkdir(v1, { recursive: true });
+          await realFs.writeFile(join(v1, "user-sentinel.txt"), "MINE");
+        }
+        return result;
+      },
+    };
+
+    await expect(copyWorldPack({ repoRoot: root, fs: racingFs })).rejects.toThrow(/not the directory this transaction recorded/i);
+
+    const work = await readdir(join(root, ".world-pack-work"));
+    const backups = work.filter((n) => n.startsWith("backup-"));
+    expect(backups).toHaveLength(1);
+    // The foreign directory is intact inside the backup, not deleted.
+    expect(
+      await readFile(join(root, ".world-pack-work", backups[0], "user-sentinel.txt"), "utf8"),
+    ).toBe("MINE");
+    await expect(stat(join(root, ".world-pack-work/transaction.json"))).resolves.toBeTruthy();
+    // The staging was never swapped in.
+    await expect(stat(join(root, "public/world/v1/manifest.json"))).rejects.toThrow();
+    expect(await readFile(join(root, "public/world/audio/s.mp3"), "utf8")).toBe("AUDIO");
+  });
+
+  // Review 4 B1: killed after the old pack was moved to backup; a foreign dir
+  // swapped in at the backup path must not be restored to v1 or deleted.
+  it("refuses to restore a foreign directory placed at the backup path", async () => {
+    const root = await makeCheckout();
+    expect(runImport([`--repo-root=${root}`]).status).toBe(0);
+    const v1 = join(root, "public/world/v1");
+    await writeFile(join(v1, "orig-marker.txt"), "ORIGINAL");
+    const killed = runImport([`--repo-root=${root}`], { env: { TUVIS_IMPORT_BREAKPOINT: "backed-up" } });
+    expect(killed.status).toBe(137);
+
+    const work = join(root, ".world-pack-work");
+    const backup = (await readdir(work)).find((n) => n.startsWith("backup-"));
+    const backupAbs = join(work, backup);
+    await rm(backupAbs, { recursive: true, force: true });
+    await mkdir(backupAbs, { recursive: true });
+    await writeFile(join(backupAbs, "foreign-sentinel.txt"), "FOREIGN");
+
+    await rm(join(work, "lock"));
+    const result = runImport([`--repo-root=${root}`]);
+    expect(result.status).not.toBe(0);
+    expect(result.stderr).toMatch(/not the directory this transaction recorded/i);
+    // The foreign directory stays where it is, with its file.
+    expect(await readFile(join(backupAbs, "foreign-sentinel.txt"), "utf8")).toBe("FOREIGN");
+    // v1 is still absent; the transaction is kept.
+    await expect(stat(v1)).rejects.toThrow();
+    await expect(stat(join(work, "transaction.json"))).resolves.toBeTruthy();
+  });
+
+  // Review 4 B2: killed after the new pack was renamed in; a foreign dir at the
+  // backup path must stop the commit before ownership is written or the backup
+  // is deleted.
+  it("refuses to commit when a foreign directory sits at the backup path", async () => {
+    const root = await makeCheckout();
+    expect(runImport([`--repo-root=${root}`]).status).toBe(0);
+    const v1 = join(root, "public/world/v1");
+    await writeFile(join(v1, "orig-marker.txt"), "ORIGINAL");
+    const killed = runImport([`--repo-root=${root}`], { env: { TUVIS_IMPORT_BREAKPOINT: "renamed" } });
+    expect(killed.status).toBe(137);
+
+    const work = join(root, ".world-pack-work");
+    const backup = (await readdir(work)).find((n) => n.startsWith("backup-"));
+    const backupAbs = join(work, backup);
+    await rm(backupAbs, { recursive: true, force: true });
+    await mkdir(backupAbs, { recursive: true });
+    await writeFile(join(backupAbs, "foreign-sentinel.txt"), "FOREIGN");
+    const ownershipBefore = await readFile(join(work, "ownership.json"), "utf8");
+
+    await rm(join(work, "lock"));
+    const result = runImport([`--repo-root=${root}`]);
+    expect(result.status).not.toBe(0);
+    expect(result.stderr).toMatch(/not the directory this transaction recorded/i);
+    expect(await readFile(join(backupAbs, "foreign-sentinel.txt"), "utf8")).toBe("FOREIGN");
+    // Ownership was not rewritten; the transaction is kept.
+    expect(await readFile(join(work, "ownership.json"), "utf8")).toBe(ownershipBefore);
+    await expect(stat(join(work, "transaction.json"))).resolves.toBeTruthy();
+  });
+
   it("reports a directory read failure instead of treating it as empty", async () => {
     const root = await makeCheckout();
     expect(runImport([`--repo-root=${root}`]).status).toBe(0);
