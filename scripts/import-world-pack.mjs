@@ -131,16 +131,32 @@ async function lstatOrNull(fs, path) {
   }
 }
 
-/** (dev, ino) identifies a directory instance across a same-filesystem rename. */
+/**
+ * Identity of a directory instance across a same-filesystem rename.
+ *
+ * dev/ino alone is not enough: a delete-then-recreate (or an overlay filesystem
+ * that recycles inode numbers) can hand a different directory the same ino, and
+ * then a stale record would claim it. birthtime survives rename and changes on
+ * recreate, so use it when the platform exposes a real value; fall back to
+ * dev/ino only where birthtime is unavailable (reported as 0).
+ */
 function identityOf(info) {
   if (!info) return null;
-  return { dev: info.dev, ino: info.ino };
+  const birth = info.birthtimeMs;
+  return {
+    dev: info.dev,
+    ino: info.ino,
+    birthtimeMs: Number.isFinite(birth) && birth > 0 ? birth : null,
+  };
 }
 
 function sameIdentity(a, b) {
-  return Boolean(
-    a && b && Number.isFinite(a.dev) && Number.isFinite(a.ino) && a.dev === b.dev && a.ino === b.ino,
-  );
+  if (!a || !b) return false;
+  if (!Number.isFinite(a.dev) || !Number.isFinite(a.ino)) return false;
+  if (a.dev !== b.dev || a.ino !== b.ino) return false;
+  // If either side has a real birthtime, they must agree.
+  if (a.birthtimeMs != null && b.birthtimeMs != null) return a.birthtimeMs === b.birthtimeMs;
+  return true;
 }
 
 /**
@@ -288,11 +304,18 @@ async function writeOwnership(fs, root, identity) {
 }
 
 async function readTransaction(fs, root) {
+  let raw;
+  try {
+    raw = await fs.readFile(transactionPath(root), "utf8");
+  } catch (error) {
+    if (error.code === "ENOENT") return null;
+    fail(`cannot read transaction: ${error.code ?? error.message}`);
+  }
   let record;
   try {
-    record = JSON.parse(await fs.readFile(transactionPath(root), "utf8"));
-  } catch {
-    return null;
+    record = JSON.parse(raw);
+  } catch (error) {
+    fail(`transaction log is not valid JSON: ${error.message}; refusing to treat it as no transaction`);
   }
   if (!record || typeof record !== "object") return null;
   if (record.version !== TRANSACTION_VERSION) return null;
@@ -499,7 +522,7 @@ async function assertNoLegacyPublicResidue(fs, root) {
  * Validate the pack and install it into public/world/v1.
  * `repoRoot`/`fs` exist only for tests; the destination is never caller-selectable.
  */
-export async function copyWorldPack({ repoRoot = checkoutRootFromScript(), fs = fsImpl } = {}) {
+export async function copyWorldPack({ repoRoot = checkoutRootFromScript(), fs = fsImpl, hooks = {} } = {}) {
   const root = resolve(repoRoot);
   const source = join(root, SOURCE_REL);
   const target = join(root, TARGET_REL);
@@ -603,6 +626,9 @@ export async function copyWorldPack({ repoRoot = checkoutRootFromScript(), fs = 
       // 5. swap: only an owned target is renamed to backup.
       if (claim.state === "owned") {
         maybeFail("rename-backup", "injected backup rename failure");
+        // Test-only seam: lets a test race a foreign writer in at exactly this
+        // point without depending on fs-call ordering. No-op in production.
+        if (typeof hooks.beforeBackupRename === "function") await hooks.beforeBackupRename();
         await fs.rename(target, backupAbs);
         maybeDie("backed-up");
         // Confirm we moved the instance we claimed, not something swapped in
