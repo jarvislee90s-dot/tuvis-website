@@ -1,6 +1,6 @@
 import { afterAll, describe, expect, it } from "vitest";
 import { spawnSync } from "node:child_process";
-import { mkdtemp, mkdir, readFile, readdir, rm, stat, symlink, writeFile } from "node:fs/promises";
+import { mkdtemp, mkdir, readFile, readdir, rename, rm, stat, symlink, writeFile } from "node:fs/promises";
 import { createHash } from "node:crypto";
 import { dirname, join, resolve } from "node:path";
 import { tmpdir } from "node:os";
@@ -218,5 +218,87 @@ describe("import-world-pack command", () => {
     await expect(stat(join(root, "public/world/v1/../outside.webp"))).rejects.toThrow();
     // The fixture wrote its own bytes there; the importer must not have copied over it.
     expect(await readFile(outside, "utf8")).toBe("approved-pixels");
+  });
+
+  // P2: staging/backups used to live in public/world, and an interrupted run
+  // left residue that the next Vite build copied into dist.
+  it("keeps staging and backups out of public/", async () => {
+    const root = await makeCheckout();
+    expect(runImport([`--repo-root=${root}`]).status).toBe(0);
+    const worldEntries = await readdir(join(root, "public/world"));
+    expect(worldEntries.filter((n) => n.startsWith(".v1.") || n.startsWith("v1.old-"))).toEqual([]);
+    // Work artifacts live beside the checkout's public dir, not inside it.
+    const work = await readdir(join(root, ".world-pack-work"));
+    expect(work.filter((n) => n.startsWith("stage-") || n.startsWith("backup-"))).toEqual([]);
+    expect(work).toContain("ownership.json");
+  });
+
+  it("recovers an interrupted run that died between the two renames", async () => {
+    const root = await makeCheckout();
+    expect(runImport([`--repo-root=${root}`]).status).toBe(0);
+
+    const v1 = join(root, "public/world/v1");
+    const work = join(root, ".world-pack-work");
+    const backup = join(work, "backup-111-222");
+    // Simulate: old v1 already moved aside, new v1 not swapped in, run killed.
+    await rename(v1, backup);
+    await writeFile(
+      join(work, "transaction.json"),
+      JSON.stringify({
+        version: 1,
+        target: "public/world/v1",
+        source: "tuvis-world/05_handoff/v1",
+        staging: ".world-pack-work/stage-111-222",
+        backup: ".world-pack-work/backup-111-222",
+        phase: "staging",
+      }),
+    );
+
+    expect(runImport([`--repo-root=${root}`]).status).toBe(0);
+    await expect(stat(join(v1, "manifest.json"))).resolves.toBeTruthy();
+    await expect(stat(backup)).rejects.toThrow();
+    await expect(stat(join(work, "transaction.json"))).rejects.toThrow();
+  });
+
+  it("refuses to run while another import holds the lock", async () => {
+    const root = await makeCheckout();
+    await mkdir(join(root, ".world-pack-work"), { recursive: true });
+    await writeFile(join(root, ".world-pack-work/lock"), JSON.stringify({ pid: 999999 }));
+
+    const result = runImport([`--repo-root=${root}`]);
+    expect(result.status).not.toBe(0);
+    expect(result.stderr).toMatch(/already running/i);
+    await expect(stat(join(root, "public/world/v1"))).rejects.toThrow();
+  });
+
+  it("blocks on legacy residue left in public/world by an older importer", async () => {
+    const root = await makeCheckout();
+    const legacy = join(root, "public/world/.v1.stage-999-1");
+    await mkdir(legacy, { recursive: true });
+    await writeFile(join(legacy, "old.png"), "old");
+
+    const result = runImport([`--repo-root=${root}`]);
+    expect(result.status).not.toBe(0);
+    expect(result.stderr).toMatch(/legacy World staging\/backup/i);
+    expect(await readFile(join(legacy, "old.png"), "utf8")).toBe("old");
+  });
+
+  it("leaves the previous pack in place when the new source fails validation", async () => {
+    const root = await makeCheckout();
+    expect(runImport([`--repo-root=${root}`]).status).toBe(0);
+    const v1 = join(root, "public/world/v1");
+    await writeFile(join(v1, "sentinel.txt"), "SENTINEL");
+
+    const manifestPath = join(root, "tuvis-world/05_handoff/v1/manifest.json");
+    const manifest = JSON.parse(await readFile(manifestPath, "utf8"));
+    manifest.assets.room.sha256 = "0".repeat(64);
+    await writeFile(manifestPath, JSON.stringify(manifest));
+
+    const result = runImport([`--repo-root=${root}`]);
+    expect(result.status).not.toBe(0);
+    expect(result.stderr).toMatch(/checksum/i);
+    expect(await readFile(join(v1, "sentinel.txt"), "utf8")).toBe("SENTINEL");
+    const work = await readdir(join(root, ".world-pack-work"));
+    expect(work.filter((n) => n.startsWith("stage-") || n.startsWith("backup-"))).toEqual([]);
   });
 });
