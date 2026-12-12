@@ -44,6 +44,19 @@ function fail(message) {
   throw new Error(`import-world-pack: ${message}`);
 }
 
+/**
+ * Test-only fault injection. Tests spawn the real CLI with
+ * TUVIS_IMPORT_BREAKPOINT=<name> to die between fs operations and leave the
+ * exact on-disk state a real kill would. Absent in normal runs.
+ */
+const FSCK = process.env.TUVIS_IMPORT_BREAKPOINT ?? "";
+async function breakpoint(step) {
+  if (FSCK === step) {
+    // Simulate an abrupt exit: no cleanup, lock and transaction stay behind.
+    process.exit(137);
+  }
+}
+
 function assertSafeRelativePath(value, label) {
   if (typeof value !== "string" || value.length === 0) fail(`${label} must be a non-empty string`);
   if (isAbsolute(value) || /^[a-zA-Z]:/.test(value)) fail(`${label} must be relative: ${value}`);
@@ -304,8 +317,17 @@ async function assertSameFilesystem(root, workDir, targetAbs) {
 
 /**
  * Recover from a transaction left behind by an interrupted run, before starting
- * a new one. Only files this tool names are touched; anything unrecognised stops
- * the run with its exact path.
+ * a new one.
+ *
+ * State is decided from the actual directory identities on disk, not from the
+ * recorded phase, because the process can die between any two fs calls:
+ *   - target missing + a complete backup of this transaction  -> restore it;
+ *   - target is still the original (recorded) instance        -> keep it, drop
+ *     only this transaction's staging;
+ *   - target is the instance this run installed (recorded)    -> the new pack is
+ *     in place; write ownership for it and clean up this run's backup/staging.
+ * Anything else (unknown identities) stops with the paths and keeps the
+ * evidence — never deletes files it cannot attribute.
  */
 async function recoverInterrupted(root) {
   const record = await readTransaction(root);
@@ -315,31 +337,61 @@ async function recoverInterrupted(root) {
   const backupAbs = join(root, record.backup);
   const targetAbs = join(root, TARGET_REL);
 
-  const targetExists = (await lstatOrNull(targetAbs)) !== null;
-  const backupExists = (await lstatOrNull(backupAbs)) !== null;
-
-  if (record.phase === "staging") {
-    // The old target may already have been moved aside; restore it if needed.
-    if (!targetExists && backupExists) {
-      await rename(backupAbs, targetAbs);
+  // Only paths this transaction named, inside our own work dir, are touched.
+  for (const [label, abs] of [["staging", stagingAbs], ["backup", backupAbs]]) {
+    if (!abs.startsWith(join(root, WORK_DIR_REL) + sep)) {
+      fail(`transaction ${label} path escapes the work directory: ${abs}`);
     }
+  }
+
+  const targetInfo = await lstatOrNull(targetAbs);
+  const targetIdentity = identityOf(targetInfo);
+  const backupInfo = await lstatOrNull(backupAbs);
+  const stagingInfo = await lstatOrNull(stagingAbs);
+
+  // 1. Target vanished: restore the old pack if this transaction kept one.
+  if (!targetInfo) {
+    if (backupInfo) {
+      await rename(backupAbs, targetAbs);
+      await rm(stagingAbs, { recursive: true, force: true });
+      await clearTransaction(root);
+      return;
+    }
+    // Cold first generation with no old target: only drop our own staging.
+    if (stagingInfo) {
+      await rm(stagingAbs, { recursive: true, force: true });
+      await clearTransaction(root);
+      return;
+    }
+    fail(
+      `interrupted import left no target and nothing to recover (${TARGET_REL});\n` +
+        `  inspect ${relative(root, transactionPath(root))} and ${WORK_DIR_REL}/.`,
+    );
+  }
+
+  // 2. Target is the instance this run installed: the swap completed. Record
+  //    ownership for it (covers "swapped but ownership not yet written") and
+  //    clear this run's scratch files.
+  if (record.installed && sameIdentity(record.installed, targetIdentity)) {
+    await writeOwnership(root, targetIdentity);
+    await rm(backupAbs, { recursive: true, force: true });
     await rm(stagingAbs, { recursive: true, force: true });
     await clearTransaction(root);
     return;
   }
 
-  if (record.phase === "swapped") {
-    // The new pack is in place; only finish cleaning up this run's own files.
-    if (!targetExists) {
-      fail(
-        `interrupted import left no target and no recoverable backup state (${TARGET_REL});\n` +
-          `  inspect ${relative(root, transactionPath(root))} and the .world-pack-work directory.`,
-      );
-    }
-    await rm(backupAbs, { recursive: true, force: true });
+  // 3. Target is still the original instance (swap not done): keep it.
+  if (record.previous === null || sameIdentity(record.previous, targetIdentity)) {
     await rm(stagingAbs, { recursive: true, force: true });
     await clearTransaction(root);
+    return;
   }
+
+  fail(
+    `interrupted import left a target this checkout cannot attribute: ${relative(root, targetAbs)}\n` +
+      `  transaction: ${relative(root, transactionPath(root))} (phase ${record.phase})\n` +
+      `  move ${TARGET_REL} aside after confirming it is safe, then re-run. Evidence is kept.`,
+  );
 }
 
 /**
@@ -452,20 +504,31 @@ export async function copyWorldPack({ repoRoot = checkoutRootFromScript(), fs = 
     const backupAbs = join(root, backupRel);
     const written = [];
     try {
+      // Write a recoverable record up front: which instance we are about to
+      // replace (or null on a cold first run) and the staging/backup paths this
+      // transaction owns. If the process dies at any later point, recovery can
+      // attribute what it finds on disk to this transaction.
+      const previousIdentity = claim.firstWrite ? null : claim.identity;
       await writeTransaction(root, {
         version: TRANSACTION_VERSION,
+        id: stamp,
         target: TARGET_REL,
         source: SOURCE_REL,
         staging: relative(root, stagingAbs),
         backup: relative(root, backupAbs),
         phase: "staging",
+        previous: previousIdentity,
+        installed: null,
       });
+
       for (const entry of copies) {
         const destination = join(stagingAbs, entry.relative);
         await mkdir(dirname(destination), { recursive: true });
         await copyFile(entry.absolute, destination);
         written.push(entry.relative);
       }
+      await breakpoint("staged");
+
       // Re-check identity right before the swap: if the directory at the target
       // changed since we claimed it, stop instead of replacing foreign data.
       const liveInfo = await lstatOrNull(target);
@@ -482,17 +545,22 @@ export async function copyWorldPack({ repoRoot = checkoutRootFromScript(), fs = 
         stagingAbs,
         backupAbs,
         transaction: async () => {
+          // Record the installed instance so recovery after this point can tell
+          // "the swap completed" from "the swap never happened".
           await writeTransaction(root, {
             version: TRANSACTION_VERSION,
+            id: stamp,
             target: TARGET_REL,
             source: SOURCE_REL,
             staging: relative(root, stagingAbs),
             backup: relative(root, backupAbs),
             phase: "swapped",
+            previous: previousIdentity,
             installed: identityOf(await lstatOrNull(target)),
           });
         },
       });
+      await breakpoint("swapped");
       // Every successful swap refreshes ownership to the newly installed
       // directory instance, so a later same-path lookalike is not mistaken for it.
       await writeOwnership(root, identityOf(await lstatOrNull(target)));

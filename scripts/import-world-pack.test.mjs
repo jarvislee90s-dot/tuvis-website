@@ -21,8 +21,12 @@ async function makeTemp(prefix = "tuvis-world-import-") {
 }
 
 /** Run the CLI with optional raw args. */
-function runImport(args = [], { cwd } = {}) {
-  return spawnSync(process.execPath, [SCRIPT, ...args], { encoding: "utf8", cwd });
+function runImport(args = [], { cwd, env } = {}) {
+  return spawnSync(process.execPath, [SCRIPT, ...args], {
+    encoding: "utf8",
+    cwd,
+    env: { ...process.env, ...env },
+  });
 }
 
 /** A throwaway checkout with the source pack copied in, so the CLI can run. */
@@ -258,6 +262,87 @@ describe("import-world-pack command", () => {
     await expect(stat(join(v1, "manifest.json"))).resolves.toBeTruthy();
     await expect(stat(backup)).rejects.toThrow();
     await expect(stat(join(work, "transaction.json"))).rejects.toThrow();
+  });
+
+  // Task 2 A: a real child process dies between the two renames, leaving a real
+  // lock behind. A plain retry is blocked; after removing the confirmed-stale
+  // lock, the rerun restores and completes.
+  it("recovers a real interrupted overwrite after the stale lock is cleared", async () => {
+    const root = await makeCheckout();
+    expect(runImport([`--repo-root=${root}`]).status).toBe(0);
+    const v1 = join(root, "public/world/v1");
+    const before = await readFile(join(v1, "manifest.json"), "utf8");
+
+    const killed = runImport([`--repo-root=${root}`], { env: { TUVIS_IMPORT_BREAKPOINT: "staged" } });
+    expect(killed.status).toBe(137);
+
+    // Lock stays behind and blocks an immediate retry.
+    const blocked = runImport([`--repo-root=${root}`]);
+    expect(blocked.status).not.toBe(0);
+    expect(blocked.stderr).toMatch(/already running/i);
+    expect(await readFile(join(v1, "manifest.json"), "utf8")).toBe(before);
+
+    // Operator confirms no importer is running, clears only the lock, re-runs.
+    await rm(join(root, ".world-pack-work/lock"));
+    const rerun = runImport([`--repo-root=${root}`]);
+    expect(rerun.status, rerun.stderr).toBe(0);
+    const manifest = JSON.parse(await readFile(join(v1, "manifest.json"), "utf8"));
+    expect(Object.keys(manifest.assets)).toHaveLength(25);
+    const work = await readdir(join(root, ".world-pack-work"));
+    expect(work.filter((n) => n.startsWith("stage-") || n.startsWith("backup-"))).toEqual([]);
+    await expect(stat(join(root, ".world-pack-work/transaction.json"))).rejects.toThrow();
+  });
+
+  // Task 2 B: cold first generation dies after the swap but before ownership is
+  // written. The rerun must adopt the installed instance, not refuse it.
+  it("adopts the installed directory when a cold run dies before writing ownership", async () => {
+    const root = await makeCheckout();
+    const killed = runImport([`--repo-root=${root}`], { env: { TUVIS_IMPORT_BREAKPOINT: "swapped" } });
+    expect(killed.status).toBe(137);
+    // New v1 is in place, ownership is not yet written.
+    await expect(stat(join(root, "public/world/v1/manifest.json"))).resolves.toBeTruthy();
+    await expect(stat(join(root, ".world-pack-work/ownership.json"))).rejects.toThrow();
+
+    await rm(join(root, ".world-pack-work/lock"));
+    const rerun = runImport([`--repo-root=${root}`]);
+    expect(rerun.status, rerun.stderr).toBe(0);
+    const record = JSON.parse(await readFile(join(root, ".world-pack-work/ownership.json"), "utf8"));
+    expect(Number.isFinite(record.identity?.ino)).toBe(true);
+
+    // A further run still succeeds.
+    expect(runImport([`--repo-root=${root}`]).status).toBe(0);
+  });
+
+  it("stops on a transaction whose target it cannot attribute", async () => {
+    const root = await makeCheckout();
+    expect(runImport([`--repo-root=${root}`]).status).toBe(0);
+    // Replace the owned instance and inject a transaction claiming an unrelated
+    // installed instance, so neither `installed` nor `previous` match.
+    const v1 = join(root, "public/world/v1");
+    await rm(v1, { recursive: true, force: true });
+    await mkdir(v1, { recursive: true });
+    await writeFile(join(v1, "foreign.txt"), "FOREIGN");
+    await writeFile(
+      join(root, ".world-pack-work/transaction.json"),
+      JSON.stringify({
+        version: 2,
+        id: "bogus",
+        target: "public/world/v1",
+        source: "tuvis-world/05_handoff/v1",
+        staging: ".world-pack-work/stage-bogus",
+        backup: ".world-pack-work/backup-bogus",
+        phase: "swapped",
+        previous: { dev: 1, ino: 1 },
+        installed: { dev: 2, ino: 2 },
+      }),
+    );
+
+    const result = runImport([`--repo-root=${root}`]);
+    expect(result.status).not.toBe(0);
+    expect(result.stderr).toMatch(/cannot attribute/i);
+    expect(await readFile(join(v1, "foreign.txt"), "utf8")).toBe("FOREIGN");
+    // Evidence is kept.
+    await expect(stat(join(root, ".world-pack-work/transaction.json"))).resolves.toBeTruthy();
   });
 
   it("refuses to run while another import holds the lock", async () => {
