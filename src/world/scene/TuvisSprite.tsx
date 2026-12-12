@@ -52,7 +52,7 @@ export function TuvisSprite({ def, position, depth, stage, onPointerDown, onClic
   }
   return (
     <div
-      data-sprite-anim={def.src.split("/").pop()?.replace(/\.png$/, "")}
+      data-sprite-anim={def.src.split("/").pop()?.replace(/\.[a-z0-9]+$/i, "")}
       aria-hidden="true"
       style={style}
       onPointerDown={onPointerDown}

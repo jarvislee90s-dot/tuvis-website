@@ -18,12 +18,36 @@ const content = await json("content/world.zh.json");
 assert([manifest, scene, content].every(v => v.schemaVersion === 1), "Unsupported schema");
 const finite = (v) => typeof v === "number" && Number.isFinite(v);
 const point = (p) => Array.isArray(p) && p.length === 2 && p.every(finite);
+/** Decode the canvas size and alpha presence from a WebP (VP8L or VP8X) header. */
+const webpInfo = (data, id) => {
+  assert(data.length >= 26, "Truncated WebP: " + id);
+  assert(data.toString("ascii", 0, 4) === "RIFF" && data.toString("ascii", 8, 12) === "WEBP", "Not WebP: " + id);
+  const fourcc = data.toString("ascii", 12, 16);
+  if (fourcc === "VP8L") {
+    assert(data[20] === 0x2f, "Bad VP8L signature: " + id);
+    const bits = data.readUInt32LE(21);
+    return {
+      width: (bits & 0x3fff) + 1,
+      height: ((bits >> 14) & 0x3fff) + 1,
+      alpha: ((bits >> 28) & 1) === 1,
+    };
+  }
+  if (fourcc === "VP8X") {
+    return {
+      width: (data[24] | (data[25] << 8) | (data[26] << 16)) + 1,
+      height: (data[27] | (data[28] << 8) | (data[29] << 16)) + 1,
+      alpha: (data[20] & 0x10) !== 0,
+    };
+  }
+  assert(false, "Unsupported WebP chunk " + fourcc + ": " + id);
+};
 for (const [id, a] of Object.entries(manifest.assets)) {
   const data = await readFile(safe(a.path));
   assert(createHash("sha256").update(data).digest("hex") === a.sha256, "Image hash mismatch: " + id);
-  assert(data.subarray(0, 8).equals(Buffer.from([137,80,78,71,13,10,26,10])), "Not PNG: " + id);
-  assert(data.readUInt32BE(16) === a.width && data.readUInt32BE(20) === a.height, "Dimensions mismatch: " + id);
-  assert(!a.alpha || [4,6].includes(data[25]), "Alpha channel missing: " + id);
+  assert(a.path.endsWith(".webp"), "Asset must be WebP: " + id);
+  const info = webpInfo(data, id);
+  assert(info.width === a.width && info.height === a.height, "Dimensions mismatch: " + id);
+  assert(!a.alpha || info.alpha, "Alpha channel missing: " + id);
 }
 for (const [id, f] of Object.entries(manifest.frames)) {
   const a = manifest.assets[f.asset];

@@ -4,11 +4,11 @@ import { bundle, fixtureFetch } from "../testFixtures";
 
 describe("assetUrl", () => {
   it("maps pack-relative paths under world/v1 and the deployment base", () => {
-    expect(assetUrl("assets/scene/workshop-base.png", "/tuvis-website/")).toBe(
-      "/tuvis-website/world/v1/assets/scene/workshop-base.png",
+    expect(assetUrl("assets/scene/workshop-base.webp", "/tuvis-website/")).toBe(
+      "/tuvis-website/world/v1/assets/scene/workshop-base.webp",
     );
-    expect(assetUrl("/assets/hero.png", "/tuvis-website")).toBe(
-      "/tuvis-website/world/v1/assets/hero.png",
+    expect(assetUrl("/assets/hero.webp", "/tuvis-website")).toBe(
+      "/tuvis-website/world/v1/assets/hero.webp",
     );
   });
 });

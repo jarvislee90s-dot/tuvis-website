@@ -32,7 +32,7 @@ function sha256(buffer) {
   return createHash("sha256").update(buffer).digest("hex");
 }
 
-async function writeFixturePack(dir, { assetBytes, assetPath = "assets/scene/workshop-base.png", sha } = {}) {
+async function writeFixturePack(dir, { assetBytes, assetPath = "assets/scene/workshop-base.webp", sha } = {}) {
   const bytes = assetBytes ?? Buffer.from("approved-pixels");
   const manifest = {
     schemaVersion: 1,

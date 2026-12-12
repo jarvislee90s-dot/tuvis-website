@@ -47,5 +47,5 @@ walkable 已为脚底中心留出外围安全余量；内部 obstacles 额外考
 
 ## 参考画面
 静态专题首页使用 tuvis-world/05_handoff/v1/assets/landing/ 素材与 tuvis-world/05_handoff/v1/content/world.zh.json，按需求的 W-01～W-06 组织。
-场内人物使用 tuvis-world/05_handoff/v1/assets/characters/ 中图集的裁切帧；tuvis-world/05_handoff/v1/assets/landing/hero.png 用于首页与档案。17张图片的逐项位置与用法在计划的 Material Locations and Usage 表中。
+场内人物使用 tuvis-world/05_handoff/v1/assets/characters/ 中图集的裁切帧；tuvis-world/05_handoff/v1/assets/landing/hero.webp 用于首页与档案。17张图片的逐项位置与用法在计划的 Material Locations and Usage 表中。
 本包已处理用户指出的头部与躯干朝向不一致问题：四向保持整体朝向，坐姿为头身同向的背侧面。
