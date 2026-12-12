@@ -1,15 +1,23 @@
 #!/usr/bin/env node
 /**
  * Copy the approved Tuvis World handoff pack into public/world/v1.
- * Every asset is path-checked and SHA-256-verified before anything is written.
+ *
+ * The production entry point takes no target argument: the source is always
+ * tuvis-world/05_handoff/v1 and the destination is always public/world/v1,
+ * both resolved from this script's checkout. Every asset is path-checked and
+ * SHA-256-verified before anything is written, and a non-empty destination is
+ * only replaced when this checkout has recorded that it owns it.
  */
-import { copyFile, mkdir, readFile, realpath, rename, rm, stat } from "node:fs/promises";
+import { copyFile, lstat, mkdir, readFile, readdir, realpath, rename, rm, stat, writeFile } from "node:fs/promises";
 import { createHash } from "node:crypto";
-import { basename, dirname, isAbsolute, join, relative, resolve } from "node:path";
-import { pathToFileURL } from "node:url";
+import { basename, dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
+import { fileURLToPath } from "node:url";
 
-const DEFAULT_SOURCE = "tuvis-world/05_handoff/v1";
-const DEFAULT_TARGET = "public/world/v1";
+const SOURCE_REL = "tuvis-world/05_handoff/v1";
+const TARGET_REL = "public/world/v1";
+/** Bookkeeping lives outside public/ so it can never be copied into a build. */
+const WORK_DIR_REL = ".world-pack-work";
+const OWNERSHIP_VERSION = 1;
 
 function fail(message) {
   throw new Error(`import-world-pack: ${message}`);
@@ -27,7 +35,7 @@ async function sha256File(file) {
   return createHash("sha256").update(buffer).digest("hex");
 }
 
-async function readJson(file, label) {
+async function readJsonFile(file, label) {
   let raw;
   try {
     raw = await readFile(file, "utf8");
@@ -56,15 +64,118 @@ async function assertInside(root, file, label) {
   return resolvedFile;
 }
 
+/** The checkout root is derived from this script, never from the caller's cwd. */
+export function checkoutRootFromScript(scriptUrl = import.meta.url) {
+  return resolve(dirname(fileURLToPath(scriptUrl)), "..");
+}
+
+async function lstatOrNull(path) {
+  try {
+    return await lstat(path);
+  } catch {
+    return null;
+  }
+}
+
 /**
- * Validate the whole pack, then copy assets/content/manifest/scene into
- * targetDir using the same relative layout as public/world/v1.
+ * Refuse to touch a destination reached through a symlink, a non-directory, or
+ * a path that escapes the checkout. Walks every existing component from the
+ * checkout root down to the destination.
  */
-export async function copyWorldPack(sourceDir, targetDir) {
-  const source = resolve(sourceDir);
-  const target = resolve(targetDir);
+async function assertRealTargetChain(root, targetAbs) {
+  const rel = relative(root, targetAbs);
+  if (rel === "" || rel.startsWith("..") || isAbsolute(rel)) {
+    fail(`target must stay inside the checkout: ${targetAbs}`);
+  }
+  let current = root;
+  for (const segment of rel.split(sep)) {
+    current = join(current, segment);
+    const info = await lstatOrNull(current);
+    if (!info) break; // missing tail is fine; it will be created
+    if (info.isSymbolicLink()) fail(`refusing to write through a symlink: ${current}`);
+    if (current !== targetAbs && !info.isDirectory()) {
+      fail(`refusing to write through a non-directory: ${current}`);
+    }
+  }
+}
+
+/** Count entries in a directory; 0 for a missing directory. */
+async function entryCount(dir) {
+  try {
+    return (await readdir(dir)).length;
+  } catch {
+    return 0;
+  }
+}
+
+function ownershipPath(root) {
+  return join(root, WORK_DIR_REL, "ownership.json");
+}
+
+/**
+ * Read the ownership record. Returns null when absent or malformed; a record is
+ * only trusted when its version, target and source all match this checkout.
+ */
+async function readOwnership(root) {
+  let record;
+  try {
+    record = JSON.parse(await readFile(ownershipPath(root), "utf8"));
+  } catch {
+    return null;
+  }
+  if (!record || typeof record !== "object") return null;
+  if (record.version !== OWNERSHIP_VERSION) return null;
+  if (record.target !== TARGET_REL || record.source !== SOURCE_REL) return null;
+  return record;
+}
+
+async function writeOwnership(root) {
+  const dir = join(root, WORK_DIR_REL);
+  await mkdir(dir, { recursive: true });
+  const record = { version: OWNERSHIP_VERSION, target: TARGET_REL, source: SOURCE_REL };
+  const path = ownershipPath(root);
+  const tmp = `${path}.tmp-${process.pid}`;
+  await writeFile(tmp, `${JSON.stringify(record, null, 2)}\n`);
+  await rename(tmp, path);
+}
+
+/**
+ * Enforce the ownership rule for a non-empty destination. A first-time
+ * generation into a missing/empty target needs no record; anything else must
+ * already be recorded as ours, otherwise we refuse rather than delete data we
+ * did not create (e.g. a pre-this-PR public/world/v1 or a mistyped path).
+ */
+async function assertTargetClaimable(root, targetAbs) {
+  const exists = (await lstatOrNull(targetAbs)) !== null;
+  if (!exists) return { firstWrite: true };
+  const count = await entryCount(targetAbs);
+  if (count === 0) return { firstWrite: true };
+
+  const record = await readOwnership(root);
+  if (record) return { firstWrite: false };
+
+  fail(
+    `refusing to replace a non-empty destination that this checkout does not own: ${relative(root, targetAbs)}\n` +
+      `  move it aside (e.g. mv ${TARGET_REL} ${TARGET_REL}.backup) and re-run, ` +
+      `or delete it if you are sure it is a stale generated copy.`,
+  );
+}
+
+/**
+ * Validate the whole pack and copy it into public/world/v1 using a staging
+ * directory, then swap it in. `repoRoot` exists only so tests can point at a
+ * temporary checkout; the destination is never caller-selectable.
+ */
+export async function copyWorldPack({ repoRoot = checkoutRootFromScript() } = {}) {
+  const root = resolve(repoRoot);
+  const source = join(root, SOURCE_REL);
+  const target = join(root, TARGET_REL);
+
+  await assertRealTargetChain(root, target);
+  const claim = await assertTargetClaimable(root, target);
+
   const manifestPath = join(source, "manifest.json");
-  const manifest = await readJson(manifestPath, "manifest.json");
+  const manifest = await readJsonFile(manifestPath, "manifest.json");
 
   if (!manifest || typeof manifest !== "object" || Array.isArray(manifest)) fail("manifest must be an object");
   if (manifest.schemaVersion !== 1) fail(`manifest schemaVersion must be 1, got ${manifest.schemaVersion}`);
@@ -77,11 +188,11 @@ export async function copyWorldPack(sourceDir, targetDir) {
   const manifestRelative = assertSafeRelativePath(manifest.contentPath, "manifest.contentPath");
   const sceneRelative = assertSafeRelativePath(manifest.scenePath, "manifest.scenePath");
 
-  const scene = await readJson(
+  const scene = await readJsonFile(
     await assertInside(source, join(source, sceneRelative), "scene.json"),
     "scene.json",
   );
-  const content = await readJson(
+  const content = await readJsonFile(
     await assertInside(source, join(source, manifestRelative), "content"),
     "content",
   );
@@ -112,9 +223,7 @@ export async function copyWorldPack(sourceDir, targetDir) {
     copies.push({ relative: relativePath, absolute });
   }
 
-  // All validation passed. Write the whole pack into a sibling staging dir and
-  // swap it in as one step, so a failure or an old build can never leave a mix
-  // of stale and fresh files in the target.
+  // Everything validated. Stage beside the target, swap in, then clean up.
   const staging = join(dirname(target), `.${basename(target)}.stage-${process.pid}-${Date.now()}`);
   const written = [];
   try {
@@ -125,6 +234,7 @@ export async function copyWorldPack(sourceDir, targetDir) {
       written.push(entry.relative);
     }
     await replaceDir(staging, target);
+    if (claim.firstWrite) await writeOwnership(root);
   } catch (error) {
     await rm(staging, { recursive: true, force: true });
     throw error;
@@ -136,7 +246,7 @@ export async function copyWorldPack(sourceDir, targetDir) {
 /** Swap a fully prepared directory into `target`, removing whatever was there. */
 async function replaceDir(staging, target) {
   const backup = `${target}.old-${process.pid}-${Date.now()}`;
-  const hadTarget = await stat(target).then(() => true, () => false);
+  const hadTarget = (await lstatOrNull(target)) !== null;
   if (hadTarget) await rename(target, backup);
   try {
     await rename(staging, target);
@@ -149,13 +259,22 @@ async function replaceDir(staging, target) {
 
 const isMain =
   process.argv[1] !== undefined &&
-  pathToFileURL(resolve(process.argv[1])).href === import.meta.url;
+  resolve(process.argv[1]) === fileURLToPath(import.meta.url);
 
 if (isMain) {
-  const source = process.argv[2] ?? DEFAULT_SOURCE;
-  const target = process.argv[3] ?? DEFAULT_TARGET;
+  // Only a repository root may be injected (for tests); production passes none.
+  const args = process.argv.slice(2);
+  const rootFlag = args.find((arg) => arg.startsWith("--repo-root="));
+  const stray = args.filter((arg) => arg !== rootFlag);
   try {
-    const result = await copyWorldPack(source, target);
+    if (stray.length > 0) {
+      fail(
+        `the pack is always written to ${TARGET_REL}; this command takes no target/path arguments ` +
+          `(got: ${stray.join(" ")}). Only --repo-root=<dir> is accepted for tests.`,
+      );
+    }
+    const repoRoot = rootFlag ? resolve(rootFlag.slice("--repo-root=".length)) : checkoutRootFromScript();
+    const result = await copyWorldPack({ repoRoot });
     console.log(
       `import-world-pack: copied ${result.written.length} files to ${relative(process.cwd(), result.target)}`,
     );
@@ -165,4 +284,4 @@ if (isMain) {
   }
 }
 
-export { DEFAULT_SOURCE, DEFAULT_TARGET };
+export { SOURCE_REL, TARGET_REL };
