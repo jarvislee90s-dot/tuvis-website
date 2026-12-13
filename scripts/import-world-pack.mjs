@@ -414,10 +414,35 @@ async function requireOwnedBackup(fs, root, backupAbs, previous, context) {
 }
 
 /**
+ * Assert that the directory now at the target is the instance this run staged.
+ * Commit must record ownership only for what it actually installed; if the path
+ * was swapped after the rename, the live directory is foreign and must not be
+ * adopted. Returns the matched identity.
+ */
+async function requireInstalledTarget(fs, root, targetAbs, stagedIdentity, context) {
+  const info = await lstatOrNull(fs, targetAbs);
+  if (!info) {
+    fail(`the installed target vanished (${context}): ${relative(root, targetAbs)}`);
+  }
+  if (!info.isDirectory()) {
+    fail(`refusing to record ownership for a non-directory target (${context}): ${relative(root, targetAbs)}`);
+  }
+  const identity = identityOf(info);
+  if (!sameIdentity(stagedIdentity, identity)) {
+    fail(
+      `the target is not the staged directory this run installed (${context}): ${relative(root, targetAbs)}\n` +
+        `  expected identity ${JSON.stringify(stagedIdentity)}, found ${JSON.stringify(identity)}.\n` +
+        `  stopping without writing ownership; the transaction and the foreign directory are kept.`,
+    );
+  }
+  return identity;
+}
+
+/**
  * Recover a transaction left by an interrupted run. Everything is decided from
  * on-disk identities; the recorded `phase` is only used to explain errors.
  */
-async function recoverInterrupted(root, fs) {
+async function recoverInterrupted(root, fs, hooks = {}) {
   const record = await readTransaction(fs, root);
   if (!record) return;
 
@@ -440,8 +465,14 @@ async function recoverInterrupted(root, fs) {
     await verifyStaged(fs, targetAbs, record.stagedFiles);
     // Confirm any backup is still ours BEFORE writing ownership or deleting it.
     if (backupInfo) await requireOwnedBackup(fs, root, backupAbs, previous, "before commit");
+    if (typeof hooks.beforeRecoveryOwnershipWrite === "function") await hooks.beforeRecoveryOwnershipWrite();
     await writeOwnership(fs, root, targetIdentity);
-    if (backupInfo) await fs.rm(backupAbs, { recursive: true, force: true });
+    if (backupInfo) {
+      // Re-check immediately before deleting: the backup may have been swapped
+      // while ownership was being written. A mismatch stops and keeps evidence.
+      await requireOwnedBackup(fs, root, backupAbs, previous, "before deleting backup after commit");
+      await fs.rm(backupAbs, { recursive: true, force: true });
+    }
     if (stagingInfo) await fs.rm(stagingAbs, { recursive: true, force: true });
     await clearTransaction(fs, root);
     return;
@@ -533,7 +564,7 @@ export async function copyWorldPack({ repoRoot = checkoutRootFromScript(), fs = 
 
   const release = await acquireLock(fs, root);
   try {
-    await recoverInterrupted(root, fs);
+    await recoverInterrupted(root, fs, hooks);
     const claim = await classifyTarget(root, target, fs);
     await fs.mkdir(workDir, { recursive: true });
     await assertSameFilesystem(fs, root, workDir, target);
@@ -643,7 +674,12 @@ export async function copyWorldPack({ repoRoot = checkoutRootFromScript(), fs = 
       maybeDie("renamed");
 
       // 6. commit: ownership first, then (verified) backup, then the transaction.
-      await writeOwnership(fs, root, identityOf(await lstatOrNull(fs, target)));
+      if (typeof hooks.beforeOwnershipWrite === "function") await hooks.beforeOwnershipWrite();
+      // Only record ownership for the directory this run installed. Read the
+      // live target and require it to be the staged instance; never adopt
+      // whatever happens to sit at the path at commit time.
+      await requireInstalledTarget(fs, root, target, stagedIdentity, "before writing ownership");
+      await writeOwnership(fs, root, stagedIdentity);
       if (backedUp) {
         // Re-check right before the recursive delete: the path may have been
         // swapped again since it was created.

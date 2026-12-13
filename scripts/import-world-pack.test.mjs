@@ -630,6 +630,96 @@ describe("import-world-pack command", () => {
     await expect(stat(join(work, "transaction.json"))).resolves.toBeTruthy();
   });
 
+  // Review 5 P2 #1: the commit path wrote v1's current identity into ownership
+  // without checking it was the staged directory, so a directory that replaced
+  // v1 after the rename was claimed as ours and deleted on the next run.
+  it("refuses to record ownership for a directory that is not the staged one", async () => {
+    const root = await makeCheckout();
+    const v1 = join(root, "public/world/v1");
+    expect(runImport([`--repo-root=${root}`]).status).toBe(0);
+
+    const realFs = await import("node:fs/promises");
+    const { copyWorldPack } = await import("./import-world-pack.mjs");
+    const hooks = {
+      beforeOwnershipWrite: async () => {
+        await realFs.rm(v1, { recursive: true, force: true });
+        await realFs.mkdir(v1, { recursive: true });
+        await realFs.writeFile(join(v1, "user-sentinel.txt"), "MINE");
+      },
+    };
+
+    await expect(copyWorldPack({ repoRoot: root, hooks })).rejects.toThrow(
+      /not the staged directory|is not the directory this transaction installed/i,
+    );
+    // The foreign directory is not deleted.
+    expect(await readFile(join(v1, "user-sentinel.txt"), "utf8")).toBe("MINE");
+    // The transaction is kept for inspection.
+    await expect(stat(join(root, ".world-pack-work/transaction.json"))).resolves.toBeTruthy();
+  });
+
+  // Review 5 P2 #1 (follow-through): after the refusal above, a further import
+  // must not treat the foreign directory as owned and delete it.
+  it("does not delete a foreign directory on a follow-up import", async () => {
+    const root = await makeCheckout();
+    const v1 = join(root, "public/world/v1");
+    expect(runImport([`--repo-root=${root}`]).status).toBe(0);
+
+    const realFs = await import("node:fs/promises");
+    const { copyWorldPack } = await import("./import-world-pack.mjs");
+    let injected = false;
+    const hooks = {
+      beforeOwnershipWrite: async () => {
+        injected = true;
+        await realFs.rm(v1, { recursive: true, force: true });
+        await realFs.mkdir(v1, { recursive: true });
+        await realFs.writeFile(join(v1, "user-sentinel.txt"), "MINE");
+      },
+    };
+    await expect(copyWorldPack({ repoRoot: root, hooks })).rejects.toThrow();
+    expect(injected).toBe(true);
+    await rm(join(root, ".world-pack-work/lock")).catch(() => {});
+    await rm(join(root, ".world-pack-work/transaction.json")).catch(() => {});
+
+    const followUp = runImport([`--repo-root=${root}`]);
+    expect(followUp.status).not.toBe(0);
+    expect(await readFile(join(v1, "user-sentinel.txt"), "utf8")).toBe("MINE");
+  });
+
+  // Review 5 P2 #2: recovery verified the backup, wrote ownership, then deleted
+  // the backup without re-checking. A backup swapped during the ownership write
+  // was deleted.
+  it("re-checks the backup right before deleting it during recovery", async () => {
+    const root = await makeCheckout();
+    expect(runImport([`--repo-root=${root}`]).status).toBe(0);
+    const v1 = join(root, "public/world/v1");
+    await writeFile(join(v1, "orig-marker.txt"), "ORIGINAL");
+    const killed = runImport([`--repo-root=${root}`], { env: { TUVIS_IMPORT_BREAKPOINT: "renamed" } });
+    expect(killed.status).toBe(137);
+
+    const work = join(root, ".world-pack-work");
+    await rm(join(work, "lock"));
+    const realFs = await import("node:fs/promises");
+    const { copyWorldPack } = await import("./import-world-pack.mjs");
+    const hooks = {
+      beforeRecoveryOwnershipWrite: async () => {
+        const backup = (await realFs.readdir(work)).find((n) => n.startsWith("backup-"));
+        const babs = join(work, backup);
+        await realFs.rm(babs, { recursive: true, force: true });
+        await realFs.mkdir(babs, { recursive: true });
+        await realFs.writeFile(join(babs, "foreign-sentinel.txt"), "FOREIGN");
+      },
+    };
+
+    await expect(copyWorldPack({ repoRoot: root, hooks })).rejects.toThrow(
+      /not the directory this transaction recorded/i,
+    );
+    // The foreign backup is still there with its file.
+    const backup = (await readdir(work)).find((n) => n.startsWith("backup-"));
+    expect(backup).toBeDefined();
+    expect(await readFile(join(work, backup, "foreign-sentinel.txt"), "utf8")).toBe("FOREIGN");
+    await expect(stat(join(work, "transaction.json"))).resolves.toBeTruthy();
+  });
+
   it("reports a directory read failure instead of treating it as empty", async () => {
     const root = await makeCheckout();
     expect(runImport([`--repo-root=${root}`]).status).toBe(0);
