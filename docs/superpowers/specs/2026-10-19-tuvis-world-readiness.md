@@ -13,14 +13,14 @@
 
 | 原缺口 | 本包提供 | 当前状态 |
 |---|---|---|
-| 干净工坊与外围延伸 | tuvis-world/05_handoff/v1/assets/scene/workshop-base.png | 已补齐：家中落地房间、庭院/住宅连接、两处扩展门、无内嵌主角 |
-| 四向斜俯视角色 | tuvis-world/05_handoff/v1/assets/characters/tuvis-directions.png | 已补齐：四向图集；头部、躯干和脚同向 |
-| 坐姿、持杯、展示装备 | tuvis-world/05_handoff/v1/assets/characters/tuvis-actions.png | 已补齐：修正坐姿头身朝向，图集坐标已标注 |
-| 独立家具与遮挡 | tuvis-world/05_handoff/v1/assets/props/workshop-props.png | 已补齐：工作椅、休息椅、矮桌；可分层排序 |
+| 干净工坊与外围延伸 | tuvis-world/05_handoff/v1/assets/scene/workshop-base.webp | 已补齐：家中落地房间、庭院/住宅连接、两处扩展门、无内嵌主角 |
+| 四向斜俯视角色 | tuvis-world/05_handoff/v1/assets/characters/tuvis-directions.webp | 已补齐：四向图集；头部、躯干和脚同向 |
+| 坐姿、持杯、展示装备 | tuvis-world/05_handoff/v1/assets/characters/tuvis-actions.webp | 已补齐：修正坐姿头身朝向，图集坐标已标注 |
+| 独立家具与遮挡 | tuvis-world/05_handoff/v1/assets/props/workshop-props.webp | 已补齐：工作椅、休息椅、矮桌；可分层排序 |
 | 场景位置与碰撞/导航 | tuvis-world/05_handoff/v1/scene.json | 已标注：12热点、18连通节点、家具障碍、出生/靠近/动作位置、两门后续连接位 |
 | 图片裁切与锚点 | tuvis-world/05_handoff/v1/manifest.json | 已提供：17图片、15裁切帧，图像尺寸、透明通道与哈希 |
 | 装备组装资源 | tuvis-world/05_handoff/v1/assets/equipment/ 中主体、三模块、完整图 | 已复用并校验；结束时切换完整图 |
-| 专题首页图片 | tuvis-world/05_handoff/v1/assets/landing/ 与 tuvis-world/05_handoff/v1/assets/equipment/family.png | 已复用角色、城市、工坊、居民、两封面和橙色持装备图 |
+| 专题首页图片 | tuvis-world/05_handoff/v1/assets/landing/ 与 tuvis-world/05_handoff/v1/assets/equipment/family.webp | 已复用角色、城市、工坊、居民、两封面和橙色持装备图 |
 | 图文与任务文案 | tuvis-world/05_handoff/v1/content/world.zh.json | 已提供人物、装备、世界、故事简介、门去向和操作提示 |
 | 云端识图对照 | tuvis-world/05_handoff/v1/qa/ 下摆放、遮挡、导航与组装预览 | 已提供静态检查图 |
 | 工具与校验 | tuvis-world/05_handoff/v1/tools/verify-pack.mjs、tuvis-world/05_handoff/v1/checksums.json、tuvis-world/05_handoff/v1/prompts/ | Node标准库即可验证，附完整新增图片提示词与来源 |

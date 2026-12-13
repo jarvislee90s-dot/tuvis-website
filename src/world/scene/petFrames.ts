@@ -67,13 +67,13 @@ function compact(file: string, m: StripMetrics, extra: Partial<SpriteAnimDef> = 
   };
 }
 
-const IDLE_SW = tall("tuvis2d-idle-sw.png", { charH: 0.898, feetY: 0.942, centerX: 0.478 }, 6, { fps: 4 });
+const IDLE_SW = tall("tuvis2d-idle-sw.webp", { charH: 0.898, feetY: 0.942, centerX: 0.478 }, 6, { fps: 4 });
 /**
  * Only one large front-facing walk render exists (the SE strip). The strip
  * shipped as "walk SW" is a smaller second SE render, so SW mirrors the big
  * SE strip; NW/NE are genuine back-view renders (NE generated as NW mirror).
  */
-const WALK_SE = tall("tuvis2d-walk-se.png", { charH: 0.902, feetY: 0.956, centerX: 0.526 }, 6, { fps: 10 });
+const WALK_SE = tall("tuvis2d-walk-se.webp", { charH: 0.902, feetY: 0.956, centerX: 0.526 }, 6, { fps: 10 });
 
 /** Manifest asset ids of the frame strips (see manifest.json / coreAssets). */
 export const SPRITE_ASSET_IDS = [
@@ -97,9 +97,9 @@ export function idleAnim(direction: Direction): SpriteAnimDef {
     // "NE" file faced back-left and vice versa); the files were swapped in
     // the pack, so each direction reads its corrected metrics below.
     case "nw":
-      return tall("tuvis2d-walk-nw.png", { charH: 0.537, feetY: 0.796, centerX: 0.532 }, 6, { staticFrame: 0 });
+      return tall("tuvis2d-walk-nw.webp", { charH: 0.537, feetY: 0.796, centerX: 0.532 }, 6, { staticFrame: 0 });
     case "ne":
-      return tall("tuvis2d-walk-ne.png", { charH: 0.562, feetY: 0.844, centerX: 0.51 }, 6, { staticFrame: 0 });
+      return tall("tuvis2d-walk-ne.webp", { charH: 0.562, feetY: 0.844, centerX: 0.51 }, 6, { staticFrame: 0 });
   }
 }
 
@@ -110,25 +110,25 @@ export function walkAnim(direction: Direction): SpriteAnimDef {
     case "sw":
       return { ...WALK_SE, flip: true };
     case "nw":
-      return tall("tuvis2d-walk-nw.png", { charH: 0.537, feetY: 0.796, centerX: 0.532 }, 6, { fps: 10 });
+      return tall("tuvis2d-walk-nw.webp", { charH: 0.537, feetY: 0.796, centerX: 0.532 }, 6, { fps: 10 });
     case "ne":
-      return tall("tuvis2d-walk-ne.png", { charH: 0.562, feetY: 0.844, centerX: 0.51 }, 6, { fps: 10 });
+      return tall("tuvis2d-walk-ne.webp", { charH: 0.562, feetY: 0.844, centerX: 0.51 }, 6, { fps: 10 });
   }
 }
 
 export function actionAnim(kind: ActionAnim): SpriteAnimDef {
   switch (kind) {
     case "jump":
-      return compact("tuvis2d-jump-se.png", { charH: 0.878, feetY: 0.925, centerX: 0.498 }, { fps: 8 });
+      return compact("tuvis2d-jump-se.webp", { charH: 0.878, feetY: 0.925, centerX: 0.498 }, { fps: 8 });
     case "pickup":
-      return compact("tuvis2d-pickup-se.png", { charH: 0.753, feetY: 0.931, centerX: 0.496 }, { fps: 7 });
+      return compact("tuvis2d-pickup-se.webp", { charH: 0.753, feetY: 0.931, centerX: 0.496 }, { fps: 7 });
     case "celebrate":
-      return compact("tuvis2d-celebrate-se.png", { charH: 0.803, feetY: 0.925, centerX: 0.496 }, { fps: 6 });
+      return compact("tuvis2d-celebrate-se.webp", { charH: 0.803, feetY: 0.925, centerX: 0.496 }, { fps: 6 });
     case "fire":
       // The fire strip uses the large 543x724 cell with the character nearly
       // filling it (measured charH 0.939, ground 0.960).
       return {
-        src: assetUrl(`${STRIP}/tuvis2d-fire-se.png`),
+        src: assetUrl(`${STRIP}/tuvis2d-fire-se.webp`),
         frameWidth: 543,
         frameHeight: 724,
         frames: 4,

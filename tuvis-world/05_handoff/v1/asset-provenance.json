@@ -1,5 +1,6 @@
 {
   "schemaVersion": 1,
+  "sourceCommit": "c5af578837962aab37a8a56aff8aab724b693922",
   "generated": [
     {
       "asset": "room",
@@ -111,7 +112,7 @@
     }
   ],
   "notes": [
-    "source and prompt are project-root-relative provenance paths. Source originals are not runtime prerequisites; the manifest assets are the delivered copies.",
+    "source and prompt are project-root-relative provenance paths. source paths refer to the pre-merge originals, archived at sourceCommit; they are not runtime prerequisites and are not present in the current tree. The delivered copies are the manifest assets (WebP).",
     "All executable/runtime references resolve from packaged manifest and scene. Original user-supplied art did not contain all original prompts; no prompts are invented."
   ]
 }

@@ -1,6 +1,6 @@
 [
   {
-    "path": "assets/characters/tuvis-actions.png",
+    "path": "assets/characters/tuvis-actions.webp",
     "size": [
       1536,
       1024
@@ -18,7 +18,7 @@
     ]
   },
   {
-    "path": "assets/characters/tuvis-directions.png",
+    "path": "assets/characters/tuvis-directions.webp",
     "size": [
       1254,
       1254
@@ -36,7 +36,7 @@
     ]
   },
   {
-    "path": "assets/equipment/bug-buster-body.png",
+    "path": "assets/equipment/bug-buster-body.webp",
     "size": [
       1536,
       1024
@@ -54,7 +54,7 @@
     ]
   },
   {
-    "path": "assets/equipment/bug-buster-cell.png",
+    "path": "assets/equipment/bug-buster-cell.webp",
     "size": [
       1536,
       1024
@@ -72,7 +72,7 @@
     ]
   },
   {
-    "path": "assets/equipment/bug-buster-complete.png",
+    "path": "assets/equipment/bug-buster-complete.webp",
     "size": [
       1536,
       1024
@@ -90,7 +90,7 @@
     ]
   },
   {
-    "path": "assets/equipment/bug-buster-emitter.png",
+    "path": "assets/equipment/bug-buster-emitter.webp",
     "size": [
       1536,
       1024
@@ -108,7 +108,7 @@
     ]
   },
   {
-    "path": "assets/equipment/bug-buster-sight.png",
+    "path": "assets/equipment/bug-buster-sight.webp",
     "size": [
       1536,
       1024
@@ -126,7 +126,7 @@
     ]
   },
   {
-    "path": "assets/equipment/family.png",
+    "path": "assets/equipment/family.webp",
     "size": [
       1254,
       1254
@@ -141,7 +141,7 @@
     ]
   },
   {
-    "path": "assets/landing/city.png",
+    "path": "assets/landing/city.webp",
     "size": [
       1672,
       941
@@ -156,7 +156,7 @@
     ]
   },
   {
-    "path": "assets/landing/hero.png",
+    "path": "assets/landing/hero.webp",
     "size": [
       1536,
       1536
@@ -174,7 +174,7 @@
     ]
   },
   {
-    "path": "assets/landing/residents.png",
+    "path": "assets/landing/residents.webp",
     "size": [
       1448,
       1086
@@ -189,7 +189,7 @@
     ]
   },
   {
-    "path": "assets/landing/story-best-weapon.png",
+    "path": "assets/landing/story-best-weapon.webp",
     "size": [
       1024,
       1536
@@ -207,7 +207,7 @@
     ]
   },
   {
-    "path": "assets/landing/story-missing-parts.png",
+    "path": "assets/landing/story-missing-parts.webp",
     "size": [
       1122,
       1402
@@ -222,7 +222,7 @@
     ]
   },
   {
-    "path": "assets/landing/story-perfect-day.png",
+    "path": "assets/landing/story-perfect-day.webp",
     "size": [
       1122,
       1402
@@ -237,7 +237,7 @@
     ]
   },
   {
-    "path": "assets/landing/workshop-overview.png",
+    "path": "assets/landing/workshop-overview.webp",
     "size": [
       1672,
       941
@@ -252,7 +252,7 @@
     ]
   },
   {
-    "path": "assets/props/workshop-props.png",
+    "path": "assets/props/workshop-props.webp",
     "size": [
       1536,
       1024
@@ -270,7 +270,7 @@
     ]
   },
   {
-    "path": "assets/scene/workshop-base.png",
+    "path": "assets/scene/workshop-base.webp",
     "size": [
       1536,
       1024

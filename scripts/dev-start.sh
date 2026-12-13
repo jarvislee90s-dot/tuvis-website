@@ -56,6 +56,13 @@ if [ ! -x "$VITE_BIN" ]; then
   exit 1
 fi
 
+# public/world/v1 是构建期生成物（不入库）。全新 checkout 先按 handoff 生成。
+echo "准备 World 资源（public/world/v1）..."
+if ! node "$ROOT_DIR/scripts/import-world-pack.mjs"; then
+  echo "World 资源生成失败；请检查 tuvis-world/05_handoff/v1/ 是否完整。"
+  exit 1
+fi
+
 echo "启动本地服务：$URL"
 echo "日志：$LOG_FILE"
 nohup "$VITE_BIN" --host "$HOST" --port "$PORT" --strictPort >"$LOG_FILE" 2>&1 &

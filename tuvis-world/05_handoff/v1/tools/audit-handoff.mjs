@@ -1,6 +1,7 @@
 import { readFile, readdir } from "node:fs/promises";
 import { dirname, resolve, sep } from "node:path";
 import { fileURLToPath } from "node:url";
+import { spawn } from "node:child_process";
 
 const project = resolve(dirname(fileURLToPath(import.meta.url)), "../../../..");
 const packPrefix = "tuvis-world/05_handoff/v1/";
@@ -67,5 +68,16 @@ for(const path of docs)assert(!machinePath.test(await read(path)),"Machine-speci
 await scan(pack);
 const provenance=JSON.parse(await read(packPrefix+"asset-provenance.json"));
 for(const x of [...provenance.generated,...provenance.reused])if(x.prompt)await readFile(resolve(project,x.prompt));
+// Reused sources point at pre-merge originals archived at sourceCommit, not at
+// the current tree; verify each path was actually present there.
+if(provenance.reused.some(x=>x.source)){
+  assert(provenance.sourceCommit,"Provenance uses archived sources but omits sourceCommit");
+  const tree=await new Promise((res,rej)=>{
+    const cp=spawn("git",["-C",project,"ls-tree","-r","--name-only",provenance.sourceCommit],{stdio:["ignore","pipe","pipe"]});
+    let out="";cp.stdout.on("data",d=>out+=d);cp.stderr.on("data",()=>{});cp.on("error",rej);
+    cp.on("close",c=>c===0?res(new Set(out.split("\n").filter(Boolean))):rej(new Error("Cannot read sourceCommit "+provenance.sourceCommit)));
+  });
+  for(const x of provenance.reused)if(x.source)assert(tree.has(x.source),"Reused source not present at sourceCommit: "+x.source);
+}
 console.log("PASS: spec/plan material mappings 25/25; 9 root-relative task file lists; loader, state-event and pose contracts aligned.");
-console.log("PASS: document links, provenance prompts and portable active-package paths.");
+console.log("PASS: document links, provenance prompts, archived sources and portable active-package paths.");

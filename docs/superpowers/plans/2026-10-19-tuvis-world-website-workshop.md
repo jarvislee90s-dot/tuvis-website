@@ -51,31 +51,31 @@
 
 | 资源 ID | 项目根目录相对路径 | 使用位置 |
 |---|---|---|
-| room | tuvis-world/05_handoff/v1/assets/scene/workshop-base.png | W-06 工坊入口预览；Task 5 背景层（scene.background） |
-| directions | tuvis-world/05_handoff/v1/assets/characters/tuvis-directions.png | Task 5 场内四向站姿与移动；帧 nw、ne、sw、se |
-| tuvis2dIdleSw | tuvis-world/05_handoff/v1/assets/characters/2.5d/tuvis2d-idle-sw.png | Task 11 角色 2.5D 动画；idle SW 六帧条（含眨眼），SE 运行时镜像，coreAssets 首帧 |
-| tuvis2dWalkSe | tuvis-world/05_handoff/v1/assets/characters/2.5d/tuvis2d-walk-se.png | Task 11 角色 2.5D 动画；walk SE 六帧行走条 |
-| tuvis2dWalkNw | tuvis-world/05_handoff/v1/assets/characters/2.5d/tuvis2d-walk-nw.png | Task 11 角色 2.5D 动画；walk NW 六帧行走条，兼作背面 idle 兜底 |
-| tuvis2dWalkNe | tuvis-world/05_handoff/v1/assets/characters/2.5d/tuvis2d-walk-ne.png | Task 11 角色 2.5D 动画；walk NE 六帧行走条（NW 镜像生成），兼作背面 idle 兜底 |
-| tuvis2dJumpSe | tuvis-world/05_handoff/v1/assets/characters/2.5d/tuvis2d-jump-se.png | Task 11 角色 2.5D 动画；点击角色跳跃四帧条 |
-| tuvis2dPickupSe | tuvis-world/05_handoff/v1/assets/characters/2.5d/tuvis2d-pickup-se.png | Task 11 角色 2.5D 动画；拾取零件四帧条 |
-| tuvis2dCelebrateSe | tuvis-world/05_handoff/v1/assets/characters/2.5d/tuvis2d-celebrate-se.png | Task 11 角色 2.5D 动画；组装完成庆祝四帧条 |
-| tuvis2dFireSe | tuvis-world/05_handoff/v1/assets/characters/2.5d/tuvis2d-fire-se.png | Task 11 角色 2.5D 动画；试用 Bug Buster 开火四帧条（SE） |
-| actions | tuvis-world/05_handoff/v1/assets/characters/tuvis-actions.png | Task 6 日常动作；帧 sit、coffee、display |
-| props | tuvis-world/05_handoff/v1/assets/props/workshop-props.png | Task 5/6 家具与深度遮挡；帧 deskChair、loungeChair、lowTable |
-| hero | tuvis-world/05_handoff/v1/assets/landing/hero.png | W-01 首屏、W-02 角色介绍（Task 2） |
-| city | tuvis-world/05_handoff/v1/assets/landing/city.png | W-01 城市氛围、W-04 回路城；窗景面板（Task 2/6） |
-| workshop | tuvis-world/05_handoff/v1/assets/landing/workshop-overview.png | W-04 工坊图文介绍（Task 2） |
-| residents | tuvis-world/05_handoff/v1/assets/landing/residents.png | W-04 居民类型；海报详情面板（Task 2/6） |
-| family | tuvis-world/05_handoff/v1/assets/equipment/family.png | W-03 四装备图鉴；按 content.equipment[].sourceRect 裁切（Task 2/6） |
-| storyPerfect | tuvis-world/05_handoff/v1/assets/landing/story-perfect-day.png | W-05《完美的一天，差一点》故事卡片（Task 2） |
-| storyMissing | tuvis-world/05_handoff/v1/assets/landing/story-missing-parts.png | W-05《谁动了我的零件？》故事卡片（Task 2） |
-| storyWeapon | tuvis-world/05_handoff/v1/assets/landing/story-best-weapon.png | W-05《最厉害的武器》故事卡片（Task 2） |
-| gunBody | tuvis-world/05_handoff/v1/assets/equipment/bug-buster-body.png | Task 7 组装主体；scene.assembly.body |
-| gunEmitter | tuvis-world/05_handoff/v1/assets/equipment/bug-buster-emitter.png | Task 7 发射头；模块 emitter |
-| gunSight | tuvis-world/05_handoff/v1/assets/equipment/bug-buster-sight.png | Task 7 瞄准模块；模块 sight |
-| gunCell | tuvis-world/05_handoff/v1/assets/equipment/bug-buster-cell.png | Task 7 能源匣；模块 cell |
-| gunComplete | tuvis-world/05_handoff/v1/assets/equipment/bug-buster-complete.png | Task 7 完成成品；Task 6 装备架陈列（scene.rackDisplay） |
+| room | tuvis-world/05_handoff/v1/assets/scene/workshop-base.webp | W-06 工坊入口预览；Task 5 背景层（scene.background） |
+| directions | tuvis-world/05_handoff/v1/assets/characters/tuvis-directions.webp | Task 5 场内四向站姿与移动；帧 nw、ne、sw、se |
+| tuvis2dIdleSw | tuvis-world/05_handoff/v1/assets/characters/2.5d/tuvis2d-idle-sw.webp | Task 11 角色 2.5D 动画；idle SW 六帧条（含眨眼），SE 运行时镜像，coreAssets 首帧 |
+| tuvis2dWalkSe | tuvis-world/05_handoff/v1/assets/characters/2.5d/tuvis2d-walk-se.webp | Task 11 角色 2.5D 动画；walk SE 六帧行走条 |
+| tuvis2dWalkNw | tuvis-world/05_handoff/v1/assets/characters/2.5d/tuvis2d-walk-nw.webp | Task 11 角色 2.5D 动画；walk NW 六帧行走条，兼作背面 idle 兜底 |
+| tuvis2dWalkNe | tuvis-world/05_handoff/v1/assets/characters/2.5d/tuvis2d-walk-ne.webp | Task 11 角色 2.5D 动画；walk NE 六帧行走条（NW 镜像生成），兼作背面 idle 兜底 |
+| tuvis2dJumpSe | tuvis-world/05_handoff/v1/assets/characters/2.5d/tuvis2d-jump-se.webp | Task 11 角色 2.5D 动画；点击角色跳跃四帧条 |
+| tuvis2dPickupSe | tuvis-world/05_handoff/v1/assets/characters/2.5d/tuvis2d-pickup-se.webp | Task 11 角色 2.5D 动画；拾取零件四帧条 |
+| tuvis2dCelebrateSe | tuvis-world/05_handoff/v1/assets/characters/2.5d/tuvis2d-celebrate-se.webp | Task 11 角色 2.5D 动画；组装完成庆祝四帧条 |
+| tuvis2dFireSe | tuvis-world/05_handoff/v1/assets/characters/2.5d/tuvis2d-fire-se.webp | Task 11 角色 2.5D 动画；试用 Bug Buster 开火四帧条（SE） |
+| actions | tuvis-world/05_handoff/v1/assets/characters/tuvis-actions.webp | Task 6 日常动作；帧 sit、coffee、display |
+| props | tuvis-world/05_handoff/v1/assets/props/workshop-props.webp | Task 5/6 家具与深度遮挡；帧 deskChair、loungeChair、lowTable |
+| hero | tuvis-world/05_handoff/v1/assets/landing/hero.webp | W-01 首屏、W-02 角色介绍（Task 2） |
+| city | tuvis-world/05_handoff/v1/assets/landing/city.webp | W-01 城市氛围、W-04 回路城；窗景面板（Task 2/6） |
+| workshop | tuvis-world/05_handoff/v1/assets/landing/workshop-overview.webp | W-04 工坊图文介绍（Task 2） |
+| residents | tuvis-world/05_handoff/v1/assets/landing/residents.webp | W-04 居民类型；海报详情面板（Task 2/6） |
+| family | tuvis-world/05_handoff/v1/assets/equipment/family.webp | W-03 四装备图鉴；按 content.equipment[].sourceRect 裁切（Task 2/6） |
+| storyPerfect | tuvis-world/05_handoff/v1/assets/landing/story-perfect-day.webp | W-05《完美的一天，差一点》故事卡片（Task 2） |
+| storyMissing | tuvis-world/05_handoff/v1/assets/landing/story-missing-parts.webp | W-05《谁动了我的零件？》故事卡片（Task 2） |
+| storyWeapon | tuvis-world/05_handoff/v1/assets/landing/story-best-weapon.webp | W-05《最厉害的武器》故事卡片（Task 2） |
+| gunBody | tuvis-world/05_handoff/v1/assets/equipment/bug-buster-body.webp | Task 7 组装主体；scene.assembly.body |
+| gunEmitter | tuvis-world/05_handoff/v1/assets/equipment/bug-buster-emitter.webp | Task 7 发射头；模块 emitter |
+| gunSight | tuvis-world/05_handoff/v1/assets/equipment/bug-buster-sight.webp | Task 7 瞄准模块；模块 sight |
+| gunCell | tuvis-world/05_handoff/v1/assets/equipment/bug-buster-cell.webp | Task 7 能源匣；模块 cell |
+| gunComplete | tuvis-world/05_handoff/v1/assets/equipment/bug-buster-complete.webp | Task 7 完成成品；Task 6 装备架陈列（scene.rackDisplay） |
 
 场内角色仅使用 nw/ne/sw/se 和 sit/coffee/display 帧；家具使用 deskChair/loungeChair/lowTable。角色、家具与装备均按 manifest.frames[id].asset 找原图，再按 sourceRect 裁切。family 图鉴用 content.equipment[].sourceRect；首页图片直接用资源 ID 找 path。任何原图位置均可从本表直接定位。
 
@@ -130,7 +130,7 @@ WorldManifest、SceneDefinition、WorldContent 的字段分别对应 tuvis-world
 - [x] **Step 4: 验证锁定安装。** Run pnpm install --frozen-lockfile；Expected exit0。
 - [x] **Step 5: 写资源与加载失败测试。** 创建测试夹具并添加断言：
 ~~~ts
-expect(assetUrl("assets/scene/workshop-base.png", "/tuvis-website/")).toBe("/tuvis-website/world/v1/assets/scene/workshop-base.png");
+expect(assetUrl("assets/scene/workshop-base.webp", "/tuvis-website/")).toBe("/tuvis-website/world/v1/assets/scene/workshop-base.webp");
 await expect(loadWorldData(mockSchemaVersion2)).rejects.toThrow(/schema/i);
 await expect(preloadCoreAssets(bundle, async () => { throw Error("offline"); })).rejects.toThrow("offline");
 ~~~

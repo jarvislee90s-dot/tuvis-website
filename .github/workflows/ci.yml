@@ -1,6 +1,9 @@
-# PR / push main 把门：测试 + 类型检查（复审落地——此前测试不进任何 CI 门）。
-# 不跑 pnpm build：构建链含主仓网络拉取（split-changelog / sync-user-manual），
-# 留给 deploy.yml（部署时自带 GITHUB_TOKEN 与重试/兜底语义），CI 保持离线确定性。
+# PR / push main 把门：测试 + 类型检查 + 离线构建（产物完整性）。
+# 完整 `pnpm build` 含主仓网络拉取（split-changelog / sync-user-manual），
+# 留给 deploy.yml（部署时自带 GITHUB_TOKEN 与重试/兜底语义）。
+# 这里用 `build:offline`：内容同步走离线（保留仓内已提交副本），World 素材
+# 只从仓内 tuvis-world/05_handoff/v1/ 生成，验证「全新 checkout 无 public/world/v1
+# 也能构建」以及产物含全部 25 张图、无旧 PNG。CI 保持离线确定性。
 name: CI
 
 on:
@@ -24,3 +27,25 @@ jobs:
       - run: pnpm install --frozen-lockfile
       - run: pnpm test
       - run: pnpm exec tsc --noEmit
+
+  # public/world/v1 是构建期生成物、不入库；确认缺失时也能构建并通过产物校验。
+  world-build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: pnpm/action-setup@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: pnpm
+      - run: pnpm install --frozen-lockfile
+      - name: Assert generated dir is not tracked
+        run: |
+          if [ -e public/world/v1 ]; then
+            echo "::error::public/world/v1 must be generated, not checked out"
+            exit 1
+          fi
+      - name: Offline build without a checked-out world bundle
+        run: pnpm build:offline
+      - name: Verify built world bundle
+        run: pnpm verify:world

@@ -13,7 +13,7 @@
  * elementFromPoint, clears localStorage between scenarios, checks two
  * viewports and writes screenshots to docs/qa/screenshots/.
  */
-import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import {
@@ -34,9 +34,13 @@ const SCENE_SIZE = [1536, 1024];
 const STORAGE_KEY = "tuvis-world-v1";
 const SHOT_DIR = path.resolve(here, "../docs/qa/screenshots");
 const TOTAL_TIMEOUT_MS = 300_000;
-const SCENE = JSON.parse(
-  readFileSync(path.resolve(here, "../public/world/v1/scene.json"), "utf8"),
-);
+// public/world/v1 是构建期生成物（不入库）；先 pnpm sync:world 再跑本脚本。
+const SCENE_PATH = path.resolve(here, "../public/world/v1/scene.json");
+if (!existsSync(SCENE_PATH)) {
+  console.error(`[qa-world] 缺少 ${path.relative(path.resolve(here, ".."), SCENE_PATH)}；先运行 pnpm sync:world 生成 World 资源。`);
+  process.exit(1);
+}
+const SCENE = JSON.parse(readFileSync(SCENE_PATH, "utf8"));
 const TOOLBOX_APPROACH = SCENE.hotspots.find((hotspot) => hotspot.id === "toolbox")?.approach;
 /** Distance-based expected arrival with a 1.5x detour allowance for pathing. */
 const EXPECTED_TOOLBOX_ARRIVAL_MS = TOOLBOX_APPROACH
